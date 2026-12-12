@@ -27,9 +27,11 @@ $psi = New-Object System.Diagnostics.ProcessStartInfo "git", "credential fill"
 $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0"
 $p = [Diagnostics.Process]::Start($psi)
-$p.StandardInput.Write("protocol=https`nhost=github.com`n`n"); $p.StandardInput.Close()
+$in = [Text.Encoding]::ASCII.GetBytes("protocol=https`nhost=github.com`n`n")
+$p.StandardInput.BaseStream.Write($in, 0, $in.Length); $p.StandardInput.Close()
 $cred = $p.StandardOutput.ReadToEnd() -split "`n"; $p.WaitForExit()
-$token = (($cred | Where-Object { $_ -like "password=*" }) -replace "^password=", "").Trim()
+$token = "$(@($cred | Where-Object { $_ -like "password=*" })[0])" -replace "^password=", ""
+$token = $token.Trim()
 if (-not $token) { throw "GitHub 로그인 정보를 찾지 못했습니다. 한 번 git push 로 로그인하거나 gh 를 설치하세요." }
 $h = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
