@@ -113,10 +113,15 @@ def _protected(rel: str) -> bool:
 
 
 def _same(a: Path, data: bytes) -> bool:
+    """내용이 같은가 (줄바꿈 CRLF/LF 차이는 같다고 본다)."""
     try:
-        return a.stat().st_size == len(data) and hashlib.sha1(a.read_bytes()).digest() == hashlib.sha1(data).digest()
+        cur = a.read_bytes()
     except OSError:
         return False
+    if cur == data:
+        return True
+    norm = lambda b: hashlib.sha1(b.replace(b"\r\n", b"\n")).digest()
+    return norm(cur) == norm(data)
 
 
 def _apply_zip() -> dict:
