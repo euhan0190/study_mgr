@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>학습관리 — 답안 사진 채점 · 재시험 · 학부모 보고서</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/app.css?v=12">
+</head>
+<body data-theme="light">
+<header class="topbar">
+  <div class="brand"><span class="logo">✔</span>학습관리</div>
+  <nav class="grp" aria-label="채점">
+    <button data-act="grade" class="nav k-grade" title="선택한 학생 채점 (Ctrl+G)">✏️ 채점</button>
+    <button data-act="history" class="nav k-result" title="선택한 학생의 채점 결과 · 점수 추이">📊 결과</button>
+    <button data-act="review" class="nav k-review" title="Claude 가 '확인 필요'로 둔 문항을 사진과 함께 확인하고 고치기">🔎 검토</button>
+  </nav>
+  <nav class="grp" aria-label="관리">
+    <button data-act="guides" class="nav k-guide" title="채점 지침 관리">📋 지침</button>
+    <button data-act="exams" class="nav k-exam" title="문제은행(문제지·답안지)">📚 문제은행</button>
+    <button data-act="student" class="nav k-student" title="학생 정보">👤 학생 정보</button>
+  </nav>
+  <nav class="grp" aria-label="설정">
+    <button data-act="settings" class="nav k-settings">⚙ 설정</button>
+    <button data-act="plugin" class="nav k-settings" title="Claude 플러그인 설치 · 설치 안내">🧩 플러그인</button>
+    <button data-act="update" class="nav k-settings" id="btn-update" title="GitHub 에서 최신 판으로 갱신 (작업 자료·설정은 그대로)">⟳ 업데이트</button>
+  </nav>
+  <div class="grp sigma">
+    <button data-act="sigma" class="nav k-sigma sigma-btn" title="SIGMA — 기본은 프로그램 안에서 엽니다">Σ SIGMA</button>
+    <label title="체크하면 기본 브라우저 새 창으로 엽니다"><input type="checkbox" id="sigma-newwin"> 새 창</label>
+  </div>
+  <div class="spacer"></div>
+  <button data-act="claude.toggle" class="nav k-claude cl-toggle" title="Claude 대화 패널 (Ctrl+Shift+K)">💬 Claude</button>
+  <button class="nav icon" data-act="theme.toggle" title="밝은/어두운 테마">◐</button>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <section class="panel grow">
+      <div class="panel-title k-student">학생 <span id="st-count" class="muted small"></span></div>
+      <div class="row">
+        <input id="stu-q" placeholder="이름·학년·학교 검색" autocomplete="off">
+        <button id="stu-add" title="새 학생">+ 학생</button>
+        <button id="stu-import" title="학생 목록 CSV(엑셀에서 CSV 로 저장) 가져오기">가져오기</button>
+        <input id="stu-file" type="file" accept=".csv,text/csv" hidden>
+      </div>
+      <ul id="stu-list" class="objlist"></ul>
+    </section>
+    <section class="panel sub">
+      <div class="panel-title k-grade">제출 사진 <span id="sub-who" class="muted small"></span></div>
+      <ul id="sub-list" class="objlist small"></ul>
+      <div class="row">
+        <button id="sub-new" title="오늘 날짜 제출 폴더를 만들고 탐색기로 열기">오늘 폴더 만들기</button>
+        <button id="sub-refresh" title="새로 고침">↻</button>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-title k-guide">지침</div>
+      <div class="row"><select id="guide-sel"></select><button id="guide-edit" title="지침 편집">편집</button></div>
+    </section>
+  </aside>
+
+  <main class="main">
+    <div id="tabbar" class="tabbar"></div>
+    <div id="tabbody" class="tabbody">
+      <div class="empty-hint">
+        <h2>학습관리</h2>
+        <p>왼쪽에서 <b>학생</b>을 고르고 <b>채점</b>을 누르세요. Claude 가 지침대로 사진을 채점하고<br>
+          재시험지 · 학부모 보고서 · 카톡 메시지를 만듭니다.</p>
+        <p class="muted">사진은 제출함\학생이름\날짜\ 폴더에 넣습니다 · Ctrl+G 채점 · Ctrl+Shift+K Claude</p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<footer class="statusbar">
+  <span id="st-root"></span>
+  <span id="st-msg" class="grow"></span>
+  <span id="st-claude"></span>
+</footer>
+
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+
+<script src="/static/app.js?v=12"></script>
+<script src="/static/views.js?v=12"></script>
+<script src="/static/review.js?v=12"></script>
+<script src="/static/bridge.js?v=12"></script>
+<script src="/static/claude.js?v=12"></script>
+<script src="/static/web.js"></script>
+</body>
+</html>

@@ -1,0 +1,281 @@
+"""화면 안 Claude 대화 패널: 이 PC 의 Claude Code(claude -p)를 실행한다.
+
+Claude 는 학습관리 MCP 도구(mcp__grader__*)만 쓴다. 파일 읽기·명령 실행 같은 다른 도구는 막는다.
+사용량·요금은 이 PC 에 로그인한 Claude 계정 기준이다(Claude API 키를 따로 쓰지 않는다).
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .config import APP_DIR, DATA_DIR, FROZEN, PLUGIN_DIR, Settings
+
+NO_WINDOW = 0x08000000
+MCP_PREFIX = "mcp__grader__"
+PLUGIN_ID = "grader@grader-local"
+MARKETPLACE = "grader-local"
+BLOCKED_TOOLS = ["Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Glob", "Grep",
+                 "WebFetch", "WebSearch", "Task", "Agent"]
+
+SYSTEM_PROMPT = """당신은 '학습관리' 프로그램 안의 Claude 입니다. 선생님을 도와 학생 답안 사진을 채점합니다.
+반드시 학습관리 도구(grader_*, list_*, read_*, view_*, save_*, get_*, update_* 등)만 사용합니다.
+
+채점 순서:
+1. grader_status 로 지금 화면 상태(선택한 학생·지침·사진 폴더·문제 폴더)를 확인한다.
+2. read_guide 로 지침을 끝까지 읽는다. 지침 뒤에 붙은 '공통 규칙'(정확성·틀린 원인·문제 뽑기·리포트 근거)도 반드시 지킨다.
+3. list_photos 로 사진 목록을 보고, view_photo 로 사진을 모두 본다.
+   학생 확인: 출력물 QR 의 '받는 학생'(출력 기록) > 사진 아래 꼬리말 글(예: "20261212 시그마수학 홍길동") > 화면에서 고른 학생 순으로 믿는다.
+   셋이 서로 다르면 채점하기 전에 선생님께 누구로 저장할지 묻는다. 한 폴더에 여러 학생의 사진이 섞였으면 학생별로 나눠 따로 채점·저장한다.
+4. 시험 찾기: list_photos 결과에 '출력물 QR 로 찾은 시험지'가 있으면 그 파일과 원본 쪽이 시험이다(가장 확실).
+   QR 을 못 읽었는데 사진 아래에 'HG F:xxxx p37 · P:xxxx' 글자가 보이면 find_by_code 로 찾는다.
+   그다음, 선생님이 시험지 파일(exam_files, 여러 개일 수 있음)을 골랐으면 그 파일들을 쓴다.
+   문제지·답안지·틀린 문제를 뽑을 문제지 등이 섞여 있을 수 있으니 각 파일을 읽어 역할을 판단하고,
+   애매하면 선생님께 묻는다. save_grading 의 exam_folder 는 문제지가 든 폴더로 한다.
+   고른 파일이 없으면 list_exams(hint) 로 찾고, 후보가 여럿이면
+   view_exam_page·read_exam_text 로 사진과 비교해 고른다. 확신이 없으면 후보를 보여주고 선생님께 묻는다.
+5. 문제지·답안지를 read_exam_text 와 view_exam_page(그림·수식이 있으면 꼭)로 읽는다.
+   get_history 로 이전 기록이 있으면 최근 기록 1~2건을 get_record 로 보고 단원 이름(topic)과 되풀이되는 약점을 맞춘다.
+6. 채점해서 save_grading 을 호출한다. 문제지의 모든 문항을 넣는다.
+   - question_text 는 재시험지에 그대로 인쇄되므로 원문(보기 포함)을 정확히 옮긴다. 그림 문제는 source_file·source_page·figure_box.
+   - 정답이 아닌 문항은 error_type, 학생 답이 보이는 사진은 answer_photo.
+   - 글씨·판단이 애매하면 추측하지 말고 needs_review=true + review_reason(까닭 한 줄). 확실한 문항에는 표시하지 않는다.
+   - 학부모 글은 이번 결과에 근거한 내용만, 근거 문항·단원과 함께.
+   - 저장 전에 공통 규칙의 '저장 전 스스로 점검'을 한다.
+7. 저장 결과(점수, 틀린 문항, 확인 필요 문항, 자동 점검)를 짧게 알려준다.
+   확인 필요 문항이 있으면 화면의 '🔎 검토' 에서 사진과 함께 확인해 달라고 한다. 카톡은 선생님이 화면에서 직접 보낸다.
+
+선생님이 검토 화면에서 채점을 고친 뒤 보고서 글을 다시 써 달라고 하면:
+get_record 로 지금 결과와 고친 이력(edits)을 읽고, update_report_text 로 학부모 요약·잘한 점·보완할 점·가정에서 도와주실 점만 고친다.
+문항 결과·점수는 바꾸지 않는다.
+
+답은 한국어로, 짧고 분명하게 쓴다."""
+
+
+# ---------------------------------------------------------------- Claude Code 찾기
+def find_claude(s: Settings) -> str | None:
+    if s.claude_path and Path(s.claude_path).exists():
+        return s.claude_path
+    for name in ("claude", "claude.exe", "claude.cmd"):
+        p = shutil.which(name)
+        if p:
+            return p
+    home = Path.home()
+    for p in (home / ".local" / "bin" / "claude.exe",
+              Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd"):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _cmd(exe: str, args: list[str]) -> list[str]:
+    return (["cmd", "/c", exe] if exe.lower().endswith((".cmd", ".bat")) else [exe]) + args
+
+
+def _run(exe: str, args: list[str], timeout: int = 120) -> tuple[int, str]:
+    try:
+        p = subprocess.run(_cmd(exe, args), capture_output=True, timeout=timeout, creationflags=NO_WINDOW,
+                           stdin=subprocess.DEVNULL)
+        out = (p.stdout + p.stderr).decode("utf-8", "replace").strip()
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        return -1, "시간 초과"
+    except OSError as e:
+        return -1, str(e)
+
+
+def mcp_command() -> list[str]:
+    """MCP 서버 실행 명령. 배포본은 grader-mcp.exe, 개발 중에는 파이썬 + 스크립트."""
+    exe = PLUGIN_DIR / "grader" / "bin" / "grader-mcp.exe"
+    if FROZEN or exe.exists():
+        return [str(exe)]
+    py = Path(sys.executable)
+    pyw = py.with_name("python.exe") if py.name.lower() == "pythonw.exe" else py
+    return [str(pyw), str(PLUGIN_DIR / "grader" / "server" / "grader_mcp.py")]
+
+
+def write_mcp_config(url: str) -> Path:
+    cmd = mcp_command()
+    cfg = {"mcpServers": {"grader": {"command": cmd[0], "args": cmd[1:], "env": {"GRADER_URL": url}}}}
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    p = DATA_DIR / "mcp.json"
+    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+_status_cache: dict = {}
+
+
+def status(s: Settings, force: bool = False) -> dict:
+    if _status_cache and not force and time.time() - _status_cache.get("_at", 0) < 60:
+        return {k: v for k, v in _status_cache.items() if k != "_at"}
+    exe = find_claude(s)
+    st = {"claude": exe, "version": None, "error": None, "plugin_installed": None,
+          "plugin_dir": str(PLUGIN_DIR), "mcp": all(Path(c).exists() for c in mcp_command()[:2]),
+          "model": s.claude_model}
+    if exe:
+        code, out = _run(exe, ["--version"], 30)
+        if code == 0:
+            st["version"] = out.splitlines()[0] if out else "?"
+            code, out = _run(exe, ["plugin", "list"], 60)
+            if code == 0:
+                st["plugin_installed"] = "grader@grader-local" in out or "grader-local" in out
+        else:
+            st["error"] = out[-300:]
+    _status_cache.clear()
+    _status_cache.update(st, _at=time.time())
+    return st
+
+
+def install_plugin(s: Settings) -> dict:
+    exe = find_claude(s)
+    if not exe:
+        return {"ok": False, "steps": [{"step": "Claude Code 찾기", "ok": False, "output": "Claude Code 가 없습니다."}]}
+    steps = []
+    code, out = _run(exe, ["plugin", "marketplace", "add", str(PLUGIN_DIR)], 180)
+    if code != 0 and "already" in out.lower():
+        code, out = _run(exe, ["plugin", "marketplace", "update", MARKETPLACE], 180)
+    steps.append({"step": "마켓플레이스 추가", "ok": code == 0, "output": out})
+    code, out = _run(exe, ["plugin", "install", PLUGIN_ID], 180)
+    if code != 0 and "already" in out.lower():
+        code, out = _run(exe, ["plugin", "update", PLUGIN_ID], 180)
+    steps.append({"step": "플러그인 설치", "ok": code == 0, "output": out})
+    _status_cache.clear()
+    return {"ok": all(x["ok"] for x in steps), "steps": steps}
+
+
+# ---------------------------------------------------------------- 대화 실행
+class Run:
+    def __init__(self, rid: str):
+        self.id = rid
+        self.events: list[dict] = []
+        self.session: str | None = None
+        self.done = False
+        self.proc: subprocess.Popen | None = None
+        self.lock = threading.Lock()
+        self.started = time.time()
+        self.stderr = ""
+
+    def add(self, **e):
+        with self.lock:
+            self.events.append(e)
+
+
+_runs: dict[str, Run] = {}
+_ids = itertools.count(1)
+
+
+def start_chat(s: Settings, url: str, message: str, session: str | None) -> Run:
+    exe = find_claude(s)
+    if not exe:
+        raise RuntimeError("이 PC 에서 Claude Code 를 찾지 못했습니다. 상단 '플러그인' 에서 설치 안내를 보세요.")
+    for k in [k for k, r in _runs.items() if r.done and time.time() - r.started > 3600]:
+        _runs.pop(k, None)
+    mcp = write_mcp_config(url)
+    args = ["-p", "--output-format", "stream-json", "--verbose",
+            "--mcp-config", str(mcp), "--strict-mcp-config",
+            "--allowedTools", "mcp__grader",
+            "--disallowedTools", *BLOCKED_TOOLS,
+            "--append-system-prompt", SYSTEM_PROMPT]
+    if session:
+        args += ["--resume", session]
+    if s.claude_model:
+        args += ["--model", s.claude_model]
+    env = dict(os.environ)
+    env.setdefault("MAX_MCP_OUTPUT_TOKENS", "80000")
+    run = Run(str(next(_ids)) + "-" + str(int(time.time())))
+    _runs[run.id] = run
+    cwd = s.root if s.root.exists() else APP_DIR
+    run.proc = subprocess.Popen(_cmd(exe, args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd=str(cwd), env=env, creationflags=NO_WINDOW)
+    run.proc.stdin.write(message.encode("utf-8"))
+    run.proc.stdin.close()
+    threading.Thread(target=_read_stdout, args=(run,), daemon=True).start()
+    threading.Thread(target=_read_stderr, args=(run,), daemon=True).start()
+    return run
+
+
+def _tool_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    parts = []
+    for c in content or []:
+        if c.get("type") == "text":
+            parts.append(c.get("text", ""))
+        elif c.get("type") == "image":
+            parts.append("[이미지]")
+    return "\n".join(parts)
+
+
+def _read_stdout(run: Run):
+    first_text = True
+    got_result = False
+    for raw in run.proc.stdout:
+        try:
+            m = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        t = m.get("type")
+        if m.get("session_id"):
+            run.session = m["session_id"]
+        if t == "assistant":
+            for b in m.get("message", {}).get("content", []):
+                if b.get("type") == "text" and b.get("text"):
+                    if not first_text:
+                        run.add(t="turn")
+                    first_text = False
+                    run.add(t="text", d=b["text"])
+                elif b.get("type") == "tool_use":
+                    name = b.get("name", "")
+                    run.add(t="tool", id=b.get("id"), name=name.removeprefix(MCP_PREFIX),
+                            input=json.dumps(b.get("input", {}), ensure_ascii=False, indent=1))
+        elif t == "user":
+            content = m.get("message", {}).get("content", [])
+            if isinstance(content, list):
+                for b in content:
+                    if b.get("type") == "tool_result":
+                        txt = _tool_text(b.get("content"))
+                        run.add(t="tool_result", id=b.get("tool_use_id"), text=txt[:4000],
+                                error=bool(b.get("is_error")))
+        elif t == "result":
+            got_result = True
+            err = bool(m.get("is_error")) or m.get("subtype") not in (None, "success")
+            run.add(t="result", ok=not err, text=(m.get("result") or m.get("subtype")) if err else "",
+                    ms=m.get("duration_ms"), cost=m.get("total_cost_usd"))
+    run.proc.wait()
+    time.sleep(0.2)
+    if not got_result:
+        tail = run.stderr.strip()[-800:]
+        run.add(t="result", ok=False, text=tail or f"Claude Code 가 종료되었습니다(코드 {run.proc.returncode}).",
+                ms=int((time.time() - run.started) * 1000), cost=None)
+    run.done = True
+
+
+def _read_stderr(run: Run):
+    for raw in run.proc.stderr:
+        run.stderr += raw.decode("utf-8", "replace")
+        if len(run.stderr) > 20000:
+            run.stderr = run.stderr[-10000:]
+
+
+def poll(rid: str, after: int) -> dict | None:
+    run = _runs.get(rid)
+    if not run:
+        return None
+    with run.lock:
+        ev = run.events[after:]
+        nxt = len(run.events)
+    return {"events": ev, "next": nxt, "done": run.done and nxt == len(run.events), "session": run.session}
+
+
+def stop(rid: str) -> None:
+    run = _runs.get(rid)
+    if run and run.proc and run.proc.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(run.proc.pid), "/T", "/F"], capture_output=True,
+                       creationflags=NO_WINDOW)

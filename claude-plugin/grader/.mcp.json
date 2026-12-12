@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "grader": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/grader-mcp.exe",
+      "args": []
+    }
+  }
+}

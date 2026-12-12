@@ -1,0 +1,12 @@
+{
+  "name": "grader-local",
+  "owner": { "name": "학습관리" },
+  "plugins": [
+    {
+      "name": "grader",
+      "source": "./grader",
+      "description": "학습관리(학생 답안 사진 채점)로 채점·재시험지·학부모 보고서"
+    }
+  ],
+  "description": "학습관리 로컬 플러그인"
+}

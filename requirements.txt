@@ -1,0 +1,9 @@
+pydantic>=2
+pymupdf
+python-docx
+reportlab
+pillow
+olefile
+pywin32
+pywebview
+zxing-cpp

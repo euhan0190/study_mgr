@@ -1,0 +1,22 @@
+# ── 개인정보: 학생 자료·채점 기록·사진 (절대 올리지 않음) ──
+/data/
+/_업데이트백업/
+.installed_commit
+
+# 파이썬
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# 빌드 결과
+/dist/
+/build/
+*.spec
+claude-plugin/grader/bin/
+
+# 기타
+*.log
+selftest.txt
+.claude/settings.local.json
+Thumbs.db
