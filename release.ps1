@@ -23,7 +23,8 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
     return
 }
 # gh 가 없으면 git 에 저장된 GitHub 로그인(Git Credential Manager)으로 API 호출
-$cred = "protocol=https`nhost=github.com`n`n" | git credential fill
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$cred = @("protocol=https", "host=github.com", "") | git credential fill
 $token = ($cred | Where-Object { $_ -like "password=*" }) -replace "^password=", ""
 if (-not $token) { throw "GitHub 로그인 정보를 찾지 못했습니다. 한 번 git push 로 로그인하거나 gh 를 설치하세요." }
 $h = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" }
