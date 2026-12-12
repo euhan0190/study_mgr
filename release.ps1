@@ -23,13 +23,11 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
     return
 }
 # gh 가 없으면 git 에 저장된 GitHub 로그인(Git Credential Manager)으로 API 호출
-$psi = New-Object System.Diagnostics.ProcessStartInfo "git", "credential fill"
-$psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
-$psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0"
-$p = [Diagnostics.Process]::Start($psi)
-$in = [Text.Encoding]::ASCII.GetBytes("protocol=https`nhost=github.com`n`n")
-$p.StandardInput.BaseStream.Write($in, 0, $in.Length); $p.StandardInput.Close()
-$cred = $p.StandardOutput.ReadToEnd() -split "`n"; $p.WaitForExit()
+$req = Join-Path $env:TEMP "study_mgr_cred.txt"
+[IO.File]::WriteAllText($req, "protocol=https`nhost=github.com`n`n", (New-Object Text.ASCIIEncoding))
+$env:GIT_TERMINAL_PROMPT = "0"
+$cred = cmd /c "git credential fill < `"$req`""
+Remove-Item $req -ErrorAction SilentlyContinue
 $token = "$(@($cred | Where-Object { $_ -like "password=*" })[0])" -replace "^password=", ""
 $token = $token.Trim()
 if (-not $token) { throw "GitHub 로그인 정보를 찾지 못했습니다. 한 번 git push 로 로그인하거나 gh 를 설치하세요." }
