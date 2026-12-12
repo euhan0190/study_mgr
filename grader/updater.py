@@ -7,6 +7,7 @@
 갱신 방법:
 - 프로그램 폴더가 git 저장소면  git pull --ff-only  (고친 파일이 있으면 멈춘다)
 - 아니면(ZIP 으로 받은 경우) main 브랜치 ZIP 을 받아 코드 파일만 덮어쓴다. 바뀌는 파일은 먼저 _업데이트백업\\<시각>\\ 에 둔다.
+- exe 배포본은 GitHub Releases 최신 zip 을 받아 두고, 프로그램을 끈 뒤 프로그램 파일만 바꾸고 다시 띄운다.
 """
 from __future__ import annotations
 
@@ -83,8 +84,31 @@ def _vtuple(v: str) -> tuple:
     return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", v or "0"))
 
 
+def _latest_release() -> dict:
+    """GitHub Releases 의 최신 exe 배포본 (zip 첨부)."""
+    rel = json.loads(_get(f"https://api.github.com/repos/{REPO}/releases/latest"))
+    asset = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")), None)
+    return {"version": (rel.get("tag_name") or "").lstrip("vV"), "name": rel.get("name") or "",
+            "date": rel.get("published_at") or "", "notes": (rel.get("body") or "")[:600],
+            "url": asset.get("browser_download_url") if asset else "", "size": asset.get("size", 0) if asset else 0}
+
+
+def _check_exe() -> dict:
+    try:
+        r = _latest_release()
+    except Exception as e:
+        return {"ok": False, "error": f"GitHub 배포본(Releases)을 찾지 못했습니다: {e}", "version": VERSION, "repo": REPO_URL}
+    return {"ok": True, "version": VERSION, "remote_version": r["version"], "remote_commit": "",
+            "local_commit": "", "message": r["name"], "notes": r["notes"], "date": r["date"],
+            "newer": bool(r["url"]) and _vtuple(r["version"]) > _vtuple(VERSION),
+            "has_asset": bool(r["url"]), "size_mb": round(r["size"] / 1048576), "method": "exe",
+            "repo": REPO_URL, "app_dir": str(APP_DIR)}
+
+
 def check() -> dict:
     """GitHub 의 최신 판과 비교."""
+    if FROZEN:
+        return _check_exe()
     try:
         info = json.loads(_get(f"https://api.github.com/repos/{REPO}/commits/{BRANCH}"))
     except Exception as e:
@@ -180,9 +204,60 @@ def _apply_git() -> dict:
     return {"changed": [f for f in files.splitlines() if f], "added": [], "backup": "", "output": out}
 
 
+# ---------------------------------------------------------------- exe 배포본 갱신
+STAGE_DIR = Path(os.environ.get("TEMP", str(DATA_DIR))) / "study_mgr_update"
+_pending: dict = {}
+
+
+def _apply_exe() -> dict:
+    """최신 zip 을 받아 임시 폴더에 풀어 둔다. 실제 교체는 프로그램을 끈 뒤 restart() 가 한다."""
+    r = _latest_release()
+    if not r["url"]:
+        raise RuntimeError("GitHub 배포본에 zip 이 없습니다.")
+    shutil.rmtree(STAGE_DIR, ignore_errors=True)
+    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    zpath = STAGE_DIR / "update.zip"
+    zpath.write_bytes(_get(r["url"], timeout=1800))
+    out = STAGE_DIR / "new"
+    with zipfile.ZipFile(zpath) as zf:
+        for n in zf.namelist():
+            if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/"):
+                raise RuntimeError("zip 안 경로가 올바르지 않습니다.")
+        zf.extractall(out)
+    zpath.unlink(missing_ok=True)
+    exe_name = Path(sys.executable).name
+    found = [p for p in out.rglob(exe_name) if (p.parent / "_internal").is_dir()]
+    if not found:
+        raise RuntimeError(f"받은 zip 에 {exe_name} 이 없습니다.")
+    _pending.update(src=str(found[0].parent), version=r["version"])
+    return {"ok": True, "changed": [exe_name], "added": [], "backup": "", "restart": True, "exe": True,
+            "output": f"{r['version']} 을 받았습니다. 다시 시작하면 바뀝니다."}
+
+
+# 프로그램을 끈 뒤 파일을 바꾸고 다시 띄우는 배치. 경로는 환경 변수로 넘긴다(한글 경로 안전).
+# _internal 만 통째로 맞추고(/MIR), 나머지는 덮어쓰기만 한다(/E) → 프로그램 폴더의 data 등은 지우지 않는다.
+_SWAP_BAT = r"""@echo off
+:wait
+tasklist /FI "PID eq %OLD_PID%" 2>nul | find "%OLD_PID%" >nul && (timeout /t 1 /nobreak >nul & goto wait)
+timeout /t 2 /nobreak >nul
+robocopy "%SRC%\_internal" "%DST%\_internal" /MIR /R:15 /W:2 /NFL /NDL /NJH /NJS /NP > "%LOGF%" 2>&1
+robocopy "%SRC%" "%DST%" /E /XD "%SRC%\_internal" /R:15 /W:2 /NFL /NDL /NJH /NJS /NP >> "%LOGF%" 2>&1
+start "" "%DST%\%EXE%"
+"""
+
+
+def _swap_and_restart() -> None:
+    bat = STAGE_DIR / "swap.bat"
+    bat.write_text(_SWAP_BAT.replace("\n", "\r\n"), encoding="ascii")
+    env = {**os.environ, "OLD_PID": str(os.getpid()), "SRC": _pending["src"], "DST": str(APP_DIR),
+           "EXE": Path(sys.executable).name, "LOGF": str(DATA_DIR / "update.log")}
+    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(STAGE_DIR), env=env, creationflags=_NO_WINDOW,
+                     close_fds=True)
+
+
 def apply() -> dict:
     if FROZEN:
-        raise RuntimeError(f"exe 배포본은 여기서 갱신하지 않습니다. {REPO_URL} 에서 새 판을 받으세요.")
+        return _apply_exe()
     res = _apply_git() if is_git() else _apply_zip()
     req = [str(Path(sys.executable).with_name("python.exe")) if Path(sys.executable).name.lower() == "pythonw.exe"
            else sys.executable, "-m", "pip", "install", "-q", "-r", str(APP_DIR / "requirements.txt")]
@@ -200,7 +275,12 @@ def apply() -> dict:
 
 
 def restart() -> None:
-    """2초 뒤 새로 띄우고 지금 프로그램을 끝낸다."""
+    """2초 뒤 새로 띄우고 지금 프로그램을 끝낸다. exe 는 받아 둔 새 판으로 파일을 바꾼 뒤 띄운다."""
+    import threading
+    if FROZEN and _pending.get("src"):
+        _swap_and_restart()
+        threading.Timer(0.5, lambda: os._exit(0)).start()
+        return
     if FROZEN:
         cmd = f'timeout /t 2 /nobreak >nul & start "" "{sys.executable}"'
     else:
@@ -209,7 +289,6 @@ def restart() -> None:
         cmd = f'timeout /t 2 /nobreak >nul & start "" "{pyw}" "{APP_DIR / "app.py"}"'
     subprocess.Popen(["cmd", "/c", cmd], cwd=str(APP_DIR), creationflags=_NO_WINDOW,
                      close_fds=True)
-    import threading
     threading.Timer(0.5, lambda: os._exit(0)).start()
 
 
@@ -232,18 +311,23 @@ def default_setup(s: Settings, shortcut: bool = True) -> dict:
     if old.resolve() != new.resolve() and old.exists() and any(old.iterdir()):
         steps.append({"step": "이전 작업 폴더", "ok": True,
                       "output": f"{old} 의 자료는 그대로 두었습니다(옮기지 않음). 필요하면 직접 옮기세요."})
-    if shortcut and not FROZEN:
+    if shortcut:
         steps.append(_make_shortcut())
     return {"ok": all(x["ok"] for x in steps), "steps": steps, "root": str(new)}
 
 
 def _make_shortcut() -> dict:
-    py = Path(sys.executable)
-    pyw = py.with_name("pythonw.exe") if py.with_name("pythonw.exe").exists() else py
+    if FROZEN:
+        target, args = Path(sys.executable), ""
+    else:
+        py = Path(sys.executable)
+        target = py.with_name("pythonw.exe") if py.with_name("pythonw.exe").exists() else py
+        args = f'"{APP_DIR / "app.py"}"'
+    icon = APP_DIR / "app.ico" if (APP_DIR / "app.ico").exists() else target
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
           "[Environment]::GetFolderPath('Desktop')+'\\학습관리.lnk');"
-          f"$s.TargetPath='{pyw}';$s.Arguments='\"{APP_DIR / 'app.py'}\"';"
-          f"$s.WorkingDirectory='{APP_DIR}';$s.IconLocation='{APP_DIR / 'app.ico'}';$s.Save()")
+          f"$s.TargetPath='{target}';$s.Arguments='{args}';"
+          f"$s.WorkingDirectory='{APP_DIR}';$s.IconLocation='{icon}';$s.Save()")
     try:
         p = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=60,
                            creationflags=_NO_WINDOW)

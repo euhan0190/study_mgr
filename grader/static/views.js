@@ -865,9 +865,9 @@ ACTIONS.update = async () => {
   let info = null;
   const p = modal("업데이트", body, [{ label: "닫기", value: null }, { label: "최신 판으로 갱신", class: "primary", onClick: async () => {
     if (!info?.ok) return false;
-    if (info.method === "exe") { await webExternal(info.repo); return false; }
+    if (info.method === "exe" && !info.has_asset) { await webExternal(info.repo + "/releases"); return false; }
     if (!info.newer && !(await confirmBox("이미 최신 판입니다. 그래도 다시 받을까요?", "다시 받기"))) return false;
-    body.textContent = "받는 중… (작업 자료·설정·학생 기록은 건드리지 않습니다)";
+    body.textContent = "받는 중… (작업 자료·설정·학생 기록은 건드리지 않습니다)" + (info.size_mb ? `\n약 ${info.size_mb}MB — 몇 분 걸릴 수 있습니다.` : "");
     try {
       const r = await api("POST", "/update/apply");
       const lines = ["✔ 갱신했습니다. " + (r.output || "")];
@@ -889,11 +889,11 @@ ACTIONS.update = async () => {
     if (!info.ok) body.textContent = "✖ " + info.error;
     else body.textContent = [
       `지금 판: ${info.version}` + (info.local_commit ? ` (${info.local_commit})` : ""),
-      `GitHub 최신: ${info.remote_version || "?"} (${info.remote_commit}) ${info.date ? info.date.slice(0, 10) : ""}`,
+      `GitHub 최신: ${info.remote_version || "?"}` + (info.remote_commit ? ` (${info.remote_commit})` : "") + ` ${info.date ? info.date.slice(0, 10) : ""}`,
       info.message ? `  └ ${info.message}` : "",
       "",
       info.newer ? "새 판이 있습니다." : "최신 판입니다.",
-      info.method === "exe" ? "exe 배포본은 GitHub 에서 새로 받아야 합니다. 버튼을 누르면 GitHub 를 엽니다."
+      info.method === "exe" ? (info.has_asset ? `GitHub 배포본(zip, 약 ${info.size_mb}MB)을 받아 둔 뒤, 프로그램을 끄고 프로그램 파일만 바꾸고 다시 띄웁니다.` : "GitHub 배포본에 zip 이 없습니다. 버튼을 누르면 GitHub 를 엽니다.")
         : info.method === "git" ? "git 저장소입니다: git pull 로 갱신합니다(고친 파일이 있으면 멈춥니다)."
         : "ZIP 으로 받은 폴더입니다: 코드 파일만 덮어쓰고, 바뀌는 파일은 _업데이트백업 에 남깁니다.",
       "작업 자료(" + S.settings.root + ")·설정·학생 기록은 그대로 둡니다.",

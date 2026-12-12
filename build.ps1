@@ -1,5 +1,6 @@
 ﻿# 학습관리 배포본 만들기:  powershell -ExecutionPolicy Bypass -File build.ps1
-# 결과: dist\학습관리\ (학습관리.exe, _internal, claude-plugin, README.txt) 와 dist\학습관리-<버전>.zip
+# 결과: dist\학습관리\ (학습관리.exe, _internal, claude-plugin, README.txt) 와 dist\study_mgr-<버전>.zip
+# GitHub 에 배포: powershell -ExecutionPolicy Bypass -File release.ps1
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = ".\.venv\Scripts\python.exe"
@@ -34,7 +35,7 @@ Remove-Item "$out\claude-plugin" -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item claude-plugin "$out\claude-plugin" -Recurse
 Get-ChildItem "$out\claude-plugin" -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 Copy-Item README.txt "$out\README.txt"
-$zip = "dist\$name-$ver.zip"
+$zip = "dist\study_mgr-$ver.zip"          # GitHub Releases 첨부용(영문 이름)
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $out -DestinationPath $zip
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
