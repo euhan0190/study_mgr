@@ -12,8 +12,8 @@ function openSigmaTab() {
     SG.tab = t;
     const badge = h("span", { class: "badge" }, "확인 중…");
     const who = h("span", { class: "muted small" });
-    const btnConn = h("button", { class: "primary", onclick: () => sgLogin() }, "연결");
-    const btnOff = h("button", { onclick: () => sgLogout() }, "연결 해제");
+    const btnConn = h("button", { class: "primary", title: "Sigma 로그인 → 연결 허용 (프로그램 안 SIGMA 화면에서)", onclick: () => sgLogin() }, "🔑 로그인");
+    const btnOff = h("button", { onclick: () => sgLogout() }, "로그아웃");
     const btnCheck = h("button", { title: "연결·도구 목록 다시 확인", onclick: () => sgRefresh(true) }, "↻");
     const write = h("input", { type: "checkbox", onchange: async () => {
       const r = await safe(() => api("PUT", "/sigma/write", { allow: write.checked }));
@@ -56,16 +56,23 @@ async function sgRefresh(check) {
   SG.badge.textContent = waiting ? "승인 기다리는 중…" : st.connected ? (st.error ? "연결 오류" : "연결됨") : "연결 안 됨";
   SG.who.textContent = st.connected ? [st.url, st.tools != null ? `도구 ${st.tools}개` : "", st.write === false ? "조회 전용 연결" : ""].filter(Boolean).join(" · ") : "";
   if (st.error) SG.who.textContent += " — " + st.error;
-  SG.btnConn.textContent = st.connected ? "다시 연결" : "연결";
+  SG.btnConn.textContent = st.connected ? "🔑 다시 로그인" : "🔑 로그인";
   SG.btnConn.classList.toggle("primary", !st.connected);
   SG.btnOff.hidden = !st.connected;
   SG.write.checked = !!st.allow_write;
   if (st.connected && !st.error) {
     SG.tools = await api("GET", "/sigma/tools").catch(() => []);
   } else SG.tools = [];
+  const hint = SG.results.querySelector(".sg-login");
+  if (!st.connected && !waiting && !hint) SG.results.prepend(h("div", { class: "sg-login" },
+    h("h3", {}, "Sigma 학원관리에 로그인하세요"),
+    h("p", { class: "muted" }, "로그인하고 '연결 허용'을 누르면 학원 현황·학생·출결·미납을 여기와 💬 Claude 에서 볼 수 있습니다.", h("br"),
+      "학생·반·출결 등을 바꾸려면 그 화면에서 '데이터 수정도 허용'도 체크하세요."),
+    h("button", { class: "primary big", onclick: () => sgLogin() }, "🔑 Sigma 로그인")));
+  else if ((st.connected || waiting) && hint) hint.remove();
   fill(SG.quick, st.quick.filter((q) => SG.tools.some((x) => x.name === q.name)).map((q) =>
     h("button", { onclick: () => sgRun(q.name, {}) }, q.label)));
-  if (!SG.tools.length) SG.quick.append(h("div", { class: "muted small" }, st.connected ? "도구를 불러오지 못했습니다." : "먼저 '연결'을 누르세요. 브라우저에서 Sigma 로그인 → 연결 허용."));
+  if (!SG.tools.length) SG.quick.append(h("div", { class: "muted small" }, st.connected ? "도구를 불러오지 못했습니다." : "먼저 🔑 로그인을 누르세요. Sigma 로그인 → 연결 허용."));
   sgRenderTools();
 }
 
@@ -203,34 +210,41 @@ function sgData(d, depth = 0) {
 
 // ------------------------------------------------------------------ 연결
 async function sgLogin() {
-  const r = await safe(() => api("POST", "/sigma/login", {}));
+  const web = await api("GET", "/web/state").catch(() => ({ embedded: false }));
+  const r = await safe(() => api("POST", "/sigma/login", { embedded: !!web.embedded }));
   if (!r) return;
   if (r.state === "error") return toast(r.message, "err");
-  toast("브라우저에서 Sigma 에 로그인하고 '연결 허용'을 누르세요. 데이터를 바꾸려면 '데이터 수정도 허용'도 체크하세요.");
+  if (r.embedded && r.auth_url) {
+    webOpen(r.auth_url);                       // 프로그램 안 SIGMA 화면: 이미 로그인돼 있으면 '연결 허용'만
+    toast("Sigma 에 로그인하고 '연결 허용'을 누르세요. 끝나면 학원관리로 돌아옵니다.");
+  } else toast("브라우저에서 Sigma 에 로그인하고 '연결 허용'을 누르세요. 데이터를 바꾸려면 '데이터 수정도 허용'도 체크하세요.");
   await sgRefresh(false);
-  if (r.auth_url) SG.who.replaceChildren("브라우저가 열리지 않으면 ",
-    h("a", { onclick: () => copyText(r.auth_url).then(() => toast("주소를 복사했습니다.", "ok")) }, "로그인 주소 복사"),
+  if (r.auth_url) SG.who.replaceChildren(r.embedded ? "SIGMA 화면에서 승인하세요 · " : "브라우저가 열리지 않으면 ",
+    h("a", { onclick: () => webExternal(r.auth_url) }, "브라우저로 열기"),
     " · ", h("a", { onclick: async () => { await api("POST", "/sigma/login/cancel", {}); sgRefresh(false); } }, "취소"));
   clearInterval(SG.poll);
   SG.poll = setInterval(async () => {
     const st = await api("GET", "/sigma/status").catch(() => null);
     if (!st || st.login?.state === "waiting") return;
     clearInterval(SG.poll);
-    if (st.login?.state === "ok") toast("Sigma 에 연결했습니다.", "ok");
-    else if (st.login?.state === "error") toast(st.login.message, "err");
+    if (st.login?.state === "ok") {
+      toast("Sigma 에 로그인했습니다.", "ok");
+      if (r.embedded) api("POST", "/web/nav", { act: "go", url: S.settings.sigma_url }).catch(() => {});
+      if (SG.tab && S.tabs.includes(SG.tab)) activate(SG.tab.id); else openSigmaTab();
+    } else if (st.login?.state === "error") toast(st.login.message, "err");
     sgRefresh(true);
   }, 1500);
 }
 
 async function sgLogout() {
-  if (!(await confirmBox("Sigma 연결을 해제할까요?\n(이 PC 의 sigma-academy 플러그인 연결도 함께 해제됩니다)", "해제"))) return;
+  if (!(await confirmBox("Sigma 에서 로그아웃(연결 해제)할까요?\n(이 PC 의 sigma-academy 플러그인 연결도 함께 해제됩니다)", "로그아웃"))) return;
   await safe(() => api("POST", "/sigma/logout", {}));
-  toast("연결을 해제했습니다.", "ok");
+  toast("로그아웃했습니다.", "ok");
   sgRefresh(false);
 }
 
 function sgAsk(text) {
-  if (!SG.st?.connected) toast("Sigma 에 연결되어 있지 않아 Claude 는 학습관리 도구만 씁니다. 먼저 '연결'을 누르세요.");
+  if (!SG.st?.connected) toast("Sigma 에 연결되어 있지 않아 Claude 는 학습관리 도구만 씁니다. 먼저 🔑 로그인하세요.");
   if (text.endsWith(" ")) { clToggle(true); clInput.value = text; clInput.focus(); return; }
   clAsk(text);
 }

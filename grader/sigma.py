@@ -30,7 +30,7 @@ CRED = DIR / "credentials.json"
 LOCK = DIR / "refresh.lock"
 DEFAULT_URL = "https://edu.ptec.kr"
 UA = "study-grader-sigma/1.0"
-NOT_LOGGED_IN = "Sigma 에 연결되어 있지 않습니다. 학원관리 화면에서 '연결'을 눌러 로그인·승인하세요."
+NOT_LOGGED_IN = "Sigma 에 연결되어 있지 않습니다. 학원관리 화면에서 '🔑 로그인'을 눌러 로그인·승인하세요."
 
 # 화면의 '빠른 조회' 버튼 (서버에 있는 도구만 보인다)
 QUICK = [

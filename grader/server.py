@@ -805,7 +805,8 @@ def sigma_status(q, b):
 def sigma_login(q, b):
     c = sigma.load()
     url = (b or {}).get("url") or (c or {}).get("url") or sigma.origin(APP.s.sigma_url)
-    return _sigma(sigma.start_login, sigma.origin(url), os.startfile)
+    inside = bool((b or {}).get("embedded")) and APP.embed is not None   # 프로그램 안 SIGMA 화면에서 승인
+    return {**_sigma(sigma.start_login, sigma.origin(url), None if inside else os.startfile), "embedded": inside}
 
 
 @route("POST", "/api/sigma/login/cancel")

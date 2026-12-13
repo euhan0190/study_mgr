@@ -377,3 +377,5 @@ body.resizing * { cursor: col-resize !important; }
 .sg-kv th { text-align: left; white-space: nowrap; width: 1%; }
 .sg-raw { white-space: pre-wrap; max-height: 50vh; overflow: auto; font-size: 12px; }
 .sg-actions { margin-top: 8px; gap: 6px; flex-wrap: wrap; }
+.sg-login { border: 1px dashed var(--border); border-radius: 10px; padding: 18px 20px; text-align: center; }
+.sg-login .big { font-size: 15px; padding: 8px 22px; }
