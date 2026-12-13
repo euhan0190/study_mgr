@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "학습관리"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
@@ -50,6 +50,7 @@ class Settings:
     academy_name: str = ""
     teacher_name: str = ""
     sigma_url: str = "https://edu.ptec.kr/app/#/login"   # 상단 SIGMA 버튼
+    sigma_allow_write: bool = False     # Σ 학원관리: Sigma 데이터 변경(prepare_change → apply_change) 허용
     print_dpi: int = 150                # 일부 출력 '가볍게' 해상도 (72~600)
     print_stamp: bool = True            # 일부 출력 아래에 QR·코드 꼬리말(사진 채점 때 교재·쪽을 찾는다)
     print_out_dir: str = ""             # 만든 PDF 보관 폴더 (비우면 작업폴더\출력)

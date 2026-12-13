@@ -6,6 +6,7 @@ import os
 import logging
 import mimetypes
 import re
+import secrets
 import socket
 import subprocess
 import threading
@@ -15,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import claude_runner, docloader, service, storage
+from . import claude_runner, docloader, service, sigma, storage
 from .config import (SERVER_FILE, STATIC_DIR, VERSION, Settings, ensure_folders, load_settings,
                      save_settings)
 from .guidelines import find_guide, list_guides, new_guide, with_common
@@ -41,6 +42,7 @@ class App:
         self.cmd_seq = int(time.time())
         self.lock = threading.Lock()
         self.embed = None      # desktop.py 가 창을 만들면 EmbeddedBrowser
+        self.sigma_key = secrets.token_urlsafe(24)   # /api/sigma/mcp 는 이 키를 아는 Claude 만
 
     def push(self, cmd: dict):
         with self.lock:
@@ -757,7 +759,7 @@ def claude_model(q, b):
 @route("POST", "/api/claude/chat")
 def claude_chat(q, b):
     try:
-        run = claude_runner.start_chat(APP.s, APP.url, b["message"], b.get("session"))
+        run = claude_runner.start_chat(APP.s, APP.url, b["message"], b.get("session"), APP.sigma_key)
     except RuntimeError as e:
         raise ApiError(400, str(e))
     return {"run": run.id}
@@ -782,6 +784,73 @@ def claude_install(q, b):
     return claude_runner.install_plugin(APP.s)
 
 
+
+# ================================================================== Sigma 학원관리 (로컬 Claude 로 조회·관리)
+def _sigma(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except sigma.SigmaError as e:
+        raise ApiError(400, str(e), "SIGMA")
+
+
+@route("GET", "/api/sigma/status")
+def sigma_status(q, b):
+    d = sigma.status(check=q.get("check") == "1")
+    d["allow_write"] = APP.s.sigma_allow_write
+    d["quick"] = [{"name": n, "label": l} for n, l in sigma.QUICK]
+    return d
+
+
+@route("POST", "/api/sigma/login")
+def sigma_login(q, b):
+    c = sigma.load()
+    url = (b or {}).get("url") or (c or {}).get("url") or sigma.origin(APP.s.sigma_url)
+    return _sigma(sigma.start_login, sigma.origin(url), os.startfile)
+
+
+@route("POST", "/api/sigma/login/cancel")
+def sigma_login_cancel(q, b):
+    sigma.cancel_login()
+    return sigma.LOGIN.public()
+
+
+@route("POST", "/api/sigma/logout")
+def sigma_logout(q, b):
+    sigma.logout()
+    return {"ok": True}
+
+
+@route("GET", "/api/sigma/tools")
+def sigma_tools(q, b):
+    ts = _sigma(sigma.tools, force=q.get("force") == "1")
+    return [{"name": t["name"], "title": t.get("title") or "", "description": t.get("description") or "",
+             "read_only": (t.get("annotations") or {}).get("readOnlyHint") is not False,
+             "schema": t.get("inputSchema") or {}} for t in ts]
+
+
+@route("POST", "/api/sigma/call")
+def sigma_call(q, b):
+    name, args = b["name"], b.get("args") or {}
+    if name == "sigma_login":
+        raise ApiError(400, "연결은 '연결' 버튼으로 하세요.")
+    t = next((t for t in _sigma(sigma.tools) if t["name"] == name), None)
+    if not t:
+        raise ApiError(404, f"도구가 없습니다(또는 권한 밖): {name}")
+    if (t.get("annotations") or {}).get("readOnlyHint") is False:
+        if not APP.s.sigma_allow_write:
+            raise ApiError(403, "Sigma 데이터 변경이 꺼져 있습니다. 학원관리 화면에서 '변경 허용'을 켜세요.")
+        if name == "apply_change" and not b.get("confirmed"):
+            raise ApiError(400, "실행 전에 확인이 필요합니다.")
+    return _sigma(sigma.call, name, args)
+
+
+@route("PUT", "/api/sigma/write")
+def sigma_write(q, b):
+    APP.s.sigma_allow_write = bool(b.get("allow"))
+    save_settings(APP.s)
+    return {"allow_write": APP.s.sigma_allow_write}
+
+
 # ================================================================== HTTP
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -801,9 +870,45 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(data, ensure_ascii=False, default=str).encode("utf-8"),
                    "application/json; charset=utf-8")
 
+    def _sigma_mcp(self, method: str):
+        """Claude Code 의 MCP(HTTP) 요청을 Sigma /mcp 로 전달한다. 토큰은 여기서 붙인다(Claude 에게 주지 않는다)."""
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        if not secrets.compare_digest(self.headers.get("X-Grader-Key") or "", APP.sigma_key):
+            return self._json(403, {"error": "forbidden"})
+        if method != "POST":                     # 서버→클라이언트 SSE 스트림은 쓰지 않는다
+            self.send_response(405)
+            self.send_header("Allow", "POST")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            msg = json.loads(body or b"{}")
+        except ValueError:
+            return self._json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON 파싱 오류"}})
+        try:
+            st, hd, out = sigma.forward(body, self.headers.get("Mcp-Session-Id"))
+        except sigma.SigmaError as e:
+            rid = msg.get("id") if isinstance(msg, dict) else None
+            if rid is None:
+                return self._send(202, b"", "application/json")
+            if isinstance(msg, dict) and msg.get("method") == "tools/call":
+                res = {"content": [{"type": "text", "text": f"{e}\n(학습관리의 Σ 학원관리 화면에서 다시 연결하세요)"}], "isError": True}
+                return self._json(200, {"jsonrpc": "2.0", "id": rid, "result": res})
+            return self._json(200, {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(e)}})
+        self.send_response(st)
+        self.send_header("Content-Type", hd.get("content-type", "application/json"))
+        if hd.get("mcp-session-id"):
+            self.send_header("Mcp-Session-Id", hd["mcp-session-id"])
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def _dispatch(self, method: str):
         u = urlparse(self.path)
         path = unquote(u.path)
+        if path == "/api/sigma/mcp":
+            return self._sigma_mcp(method)
         if method == "GET" and not path.startswith("/api/"):
             return self._static(path)
         q = {k: v[-1] for k, v in parse_qs(u.query).items()}

@@ -359,3 +359,21 @@ body.resizing * { cursor: col-resize !important; }
 .pr-recips .chip .x { cursor: pointer; padding: 0 5px; border-radius: 8px; color: var(--muted); } .pr-recips .chip .x:hover { background: rgba(0,0,0,.1); }
 .pr-foot-prev { color: var(--text); font-weight: 600; }
 .qr-warn { margin-top: 4px; padding: 4px 8px; border-radius: 6px; background: rgba(217,119,6,.12); border: 1px solid rgba(217,119,6,.5); color: var(--text); }
+
+/* Σ 학원관리 */
+.sg-left { flex: 0 0 340px; }
+.sg-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.sg-tools { max-height: 34vh; overflow: auto; margin: 6px 0; }
+.sg-tools .badge { font-size: 10px; padding: 0 5px; }
+.sg-form .sg-field { margin: 6px 0; }
+.sg-form .sg-field label { display: block; font-weight: 600; }
+.sg-form .req { color: #dc2626; }
+.sg-results { padding: 8px 12px; display: flex; flex-direction: column; gap: 10px; }
+.sg-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.sg-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.sg-card-head .spacer { flex: 1; }
+.sg-data h4 { margin: 10px 0 4px; }
+.sg-tablewrap { overflow: auto; max-height: 60vh; }
+.sg-kv th { text-align: left; white-space: nowrap; width: 1%; }
+.sg-raw { white-space: pre-wrap; max-height: 50vh; overflow: auto; font-size: 12px; }
+.sg-actions { margin-top: 8px; gap: 6px; flex-wrap: wrap; }

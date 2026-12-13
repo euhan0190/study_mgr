@@ -15,10 +15,12 @@ import threading
 import time
 from pathlib import Path
 
+from . import sigma
 from .config import APP_DIR, DATA_DIR, FROZEN, PLUGIN_DIR, Settings
 
 NO_WINDOW = 0x08000000
 MCP_PREFIX = "mcp__grader__"
+SIGMA_PREFIX = "mcp__sigma__"
 PLUGIN_ID = "grader@grader-local"
 MARKETPLACE = "grader-local"
 BLOCKED_TOOLS = ["Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Glob", "Grep",
@@ -56,6 +58,30 @@ get_record 로 지금 결과와 고친 이력(edits)을 읽고, update_report_te
 문항 결과·점수는 바꾸지 않는다.
 
 답은 한국어로, 짧고 분명하게 쓴다."""
+
+SIGMA_PROMPT = """
+[Sigma 학원관리 연결됨]
+sigma 도구(mcp__sigma__*)로 Sigma 학원관리(edu.ptec.kr)의 학원 현황·통계·학생·반·출결·학습·미납을 조회할 수 있다.
+연결은 로그인한 직원의 학원·권한 범위 안에서만 동작한다.
+- 통계·리포트: academy_overview, monthly_trend, class_stats, find_students, student_report, attendance_alerts,
+  learning_alerts, unpaid_invoices 를 먼저 쓴다. 그 밖의 조회는 api_catalog(query) 로 찾고 api_get 으로 부른다.
+- 특정 학생이면 find_students 로 studentId 를 찾고 student_report 를 부른다. 동명이인은 학년·반으로 구분해 묻는다.
+- 학습관리의 채점 기록(get_history 등)과 Sigma 정보를 함께 보여 달라고 하면 두 도구를 같이 써서 정리한다.
+- 숫자와 사실은 도구 결과에만 근거한다. 비율은 소수 첫째 자리, 금액은 원 단위 천 단위 쉼표.
+- 연결 오류("연결되어 있지 않습니다", "만료")가 나면 상단 'Σ 학원관리' 화면에서 '연결'을 눌러 다시 연결하라고 안내한다.
+"""
+
+SIGMA_WRITE_PROMPT = """수정(등록·변경·삭제)은 반드시 두 번에 나눈다:
+1. api_catalog 로 요청 모양을 확인하고 prepare_change 로 준비한다(아무것도 바뀌지 않는다).
+2. 바뀌는 내용(현재 값 → 새 값, 건수)과 changeId 를 보여 주고 "실행할까요?" 라고 묻고 이번 답을 끝낸다.
+3. 선생님이 다음 메시지에서 분명히 동의했을 때만 apply_change(changeId) 를 부른다. 같은 답 안에서 prepare 와 apply 를 함께 하지 않는다.
+   changeId 는 10분 뒤 만료된다. 여러 건이면 한꺼번에 보여 주고 한 번 동의받은 뒤 하나씩 실행하고, 실패한 건은 사유와 함께 알린다.
+- 직원·권한·구독·결제·현금영수증·문자 발송·연동 설정은 Claude 로 바꿀 수 없다. Sigma 화면에서 하라고 안내한다.
+"""
+
+SIGMA_READONLY_PROMPT = """이 프로그램에서는 Sigma 데이터 변경이 꺼져 있다(조회만). 변경을 부탁받으면
+'Σ 학원관리' 화면에서 '변경 허용'을 켜야 한다고 안내한다. prepare_change·apply_change 는 쓰지 않는다.
+"""
 
 
 # ---------------------------------------------------------------- Claude Code 찾기
@@ -100,9 +126,12 @@ def mcp_command() -> list[str]:
     return [str(pyw), str(PLUGIN_DIR / "grader" / "server" / "grader_mcp.py")]
 
 
-def write_mcp_config(url: str) -> Path:
+def write_mcp_config(url: str, sigma_key: str | None = None) -> Path:
     cmd = mcp_command()
     cfg = {"mcpServers": {"grader": {"command": cmd[0], "args": cmd[1:], "env": {"GRADER_URL": url}}}}
+    if sigma_key:     # Sigma 는 학습관리 서버가 토큰을 붙여 전달한다(Claude 에게 토큰을 주지 않는다)
+        cfg["mcpServers"]["sigma"] = {"type": "http", "url": f"{url}/api/sigma/mcp",
+                                      "headers": {"X-Grader-Key": sigma_key}}
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     p = DATA_DIR / "mcp.json"
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -171,18 +200,26 @@ _runs: dict[str, Run] = {}
 _ids = itertools.count(1)
 
 
-def start_chat(s: Settings, url: str, message: str, session: str | None) -> Run:
+def start_chat(s: Settings, url: str, message: str, session: str | None, sigma_key: str | None = None) -> Run:
     exe = find_claude(s)
     if not exe:
         raise RuntimeError("이 PC 에서 Claude Code 를 찾지 못했습니다. 상단 '플러그인' 에서 설치 안내를 보세요.")
     for k in [k for k, r in _runs.items() if r.done and time.time() - r.started > 3600]:
         _runs.pop(k, None)
-    mcp = write_mcp_config(url)
+    use_sigma = bool(sigma_key) and sigma.status()["connected"]
+    mcp = write_mcp_config(url, sigma_key if use_sigma else None)
+    allowed, blocked, prompt = ["mcp__grader"], list(BLOCKED_TOOLS), SYSTEM_PROMPT
+    if use_sigma:
+        allowed.append("mcp__sigma")
+        blocked.append(SIGMA_PREFIX + "sigma_login")      # 연결은 화면의 '연결' 버튼으로
+        prompt += SIGMA_PROMPT + (SIGMA_WRITE_PROMPT if s.sigma_allow_write else SIGMA_READONLY_PROMPT)
+        if not s.sigma_allow_write:
+            blocked += [SIGMA_PREFIX + "prepare_change", SIGMA_PREFIX + "apply_change"]
     args = ["-p", "--output-format", "stream-json", "--verbose",
             "--mcp-config", str(mcp), "--strict-mcp-config",
-            "--allowedTools", "mcp__grader",
-            "--disallowedTools", *BLOCKED_TOOLS,
-            "--append-system-prompt", SYSTEM_PROMPT]
+            "--allowedTools", *allowed,
+            "--disallowedTools", *blocked,
+            "--append-system-prompt", prompt]
     if session:
         args += ["--resume", session]
     if s.claude_model:
@@ -233,7 +270,7 @@ def _read_stdout(run: Run):
                     run.add(t="text", d=b["text"])
                 elif b.get("type") == "tool_use":
                     name = b.get("name", "")
-                    run.add(t="tool", id=b.get("id"), name=name.removeprefix(MCP_PREFIX),
+                    run.add(t="tool", id=b.get("id"), name=name.removeprefix(MCP_PREFIX).replace(SIGMA_PREFIX, "Σ "),
                             input=json.dumps(b.get("input", {}), ensure_ascii=False, indent=1))
         elif t == "user":
             content = m.get("message", {}).get("content", [])

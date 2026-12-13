@@ -96,7 +96,7 @@ async function loadSettings() {
 // ------------------------------------------------------------------ 탭
 // 탭 종류 → 색(k-*)과 상단 버튼. 지금 보는 화면의 상단 버튼이 그 색으로 채워진다.
 const KINDS = { 채점: ["grade", "grade"], 결과: ["result", "history"], 기록: ["result", "history"], 지침: ["guide", "guides"],
-  문제은행: ["exam", "exams"], 학생: ["student", "student"], 설정: ["settings", "settings"], 웹: ["sigma", "sigma"],
+  문제은행: ["exam", "exams"], 학생: ["student", "student"], 설정: ["settings", "settings"], 웹: ["sigma", "sigma"], 학원: ["sigma", "sigma.manage"],
   검토: ["review", "review"], 출력: ["exam", "exams"] };
 function openTab(key, kind, title, build) {
   const old = S.tabs.find((t) => t.key === key);
