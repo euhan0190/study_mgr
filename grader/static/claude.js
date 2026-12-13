@@ -106,22 +106,76 @@ function clNew() {
 }
 
 // ------------------------------------------------------------------ 표시
+function clInline(s) {
+  return esc(s)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
+}
+function clMdText(plain) {
+  // 마크다운 글: 제목, 목록, 표, 구분선, 굵게·기울임·`인라인`, 줄바꿈
+  const lines = plain.replace(/^\n+|\n+$/g, "").split("\n");
+  const out = [];
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {   // 표
+      const head = cells(l); i += 2;
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+      i--;
+      out.push("<table class='cl-table'><thead><tr>" + head.map((c) => `<th>${clInline(c)}</th>`).join("") + "</tr></thead><tbody>" +
+        rows.map((r) => "<tr>" + r.map((c) => `<td>${clInline(c)}</td>`).join("") + "</tr>").join("") + "</tbody></table>");
+    } else if (/^\s*([-*+]|\d+\.)\s+/.test(l)) {                                    // 목록
+      const ol = /^\s*\d+\./.test(l);
+      const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*+]|\d+\.)\s+/, ""));
+      i--;
+      out.push(`<${ol ? "ol" : "ul"}>` + items.map((x) => `<li>${clInline(x)}</li>`).join("") + `</${ol ? "ol" : "ul"}>`);
+    } else if (/^#{1,4}\s+/.test(l)) out.push(`<div class="cl-h">${clInline(l.replace(/^#{1,4}\s+/, ""))}</div>`);
+    else if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) out.push("<hr>");
+    else if (!l.trim()) out.push("<div class='cl-gap'></div>");
+    else out.push(`<div>${clInline(l)}</div>`);
+  }
+  return out.join("");
+}
+function clHtmlFrame(code) {
+  // Claude 가 ```html 블록으로 준 화면을 그대로 그린다. 스크립트는 막은 iframe(sandbox) 안에서만.
+  const dark = document.body.dataset.theme === "dark";
+  const base = `<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank"><style>
+    html,body{margin:0;padding:6px 2px;background:transparent;color:${dark ? "#e5e7eb" : "#1f2328"};
+      font:13px/1.55 "Malgun Gothic","맑은 고딕",sans-serif;word-break:break-word}
+    table{border-collapse:collapse;margin:4px 0}th,td{border:1px solid ${dark ? "#343a42" : "#d9dde3"};padding:3px 7px;text-align:left;vertical-align:top}
+    th{background:${dark ? "#23272d" : "#f3f4f6"}}img{max-width:100%}h1,h2,h3,h4{margin:.4em 0 .3em;line-height:1.3}
+  </style></head><body>`;
+  const doc = /<html[\s>]/i.test(code) ? code : base + code + "</body></html>";
+  const fr = h("iframe", { class: "cl-frame", sandbox: "allow-same-origin allow-popups", srcdoc: doc });
+  const fit = () => { try { const d = fr.contentDocument; if (d?.documentElement) fr.style.height = Math.min(d.documentElement.scrollHeight + 4, 2000) + "px"; } catch {} };
+  fr.addEventListener("load", () => {
+    fit(); setTimeout(fit, 200);
+    try { fr.contentDocument.querySelectorAll("img").forEach((im) => im.addEventListener("load", fit)); } catch {}
+  });
+  return fr;
+}
 function clMd(text) {
-  // 아주 작은 마크다운: ``` 코드 블록(편집기에 넣기 버튼), `인라인`, **굵게**, 제목, 줄바꿈
+  // ```html 블록은 HTML 로 그리고, 나머지 ``` 블록은 코드(복사 버튼), 글은 마크다운으로 표시
   const root = h("div", { class: "cl-md" });
-  const parts = String(text || "").split(/```([\w-]*)\n?([\s\S]*?)(?:```|$)/g);
-  for (let i = 0; i < parts.length; i += 3) {
+  const parts = String(text || "").split(/```([\w-]*)\n?([\s\S]*?)(```|$)/g);
+  for (let i = 0; i < parts.length; i += 4) {
     const plain = parts[i];
-    if (plain && plain.trim()) {
-      const html = esc(plain.replace(/^\n+|\n+$/g, ""))
-        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-        .replace(/^#{1,4}\s+(.+)$/gm, "<b>$1</b>")
-        .replace(/\n/g, "<br>");
-      root.append(h("div", { html }));
-    }
-    if (i + 2 < parts.length) {
-      const lang = parts[i + 1], code = parts[i + 2].replace(/\n$/, "");
+    if (plain && plain.trim()) root.append(h("div", { html: clMdText(plain) }));
+    if (i + 3 < parts.length) {
+      const lang = (parts[i + 1] || "").toLowerCase(), code = parts[i + 2].replace(/\n$/, ""), closed = parts[i + 3] === "```";
+      if (lang === "html" && closed) {
+        const src = h("pre", { class: "hidden" }, code);
+        root.append(h("div", { class: "cl-html" },
+          clHtmlFrame(code), src,
+          h("div", { class: "cl-code-btns" },
+            h("button", { onclick: () => navigator.clipboard.writeText(code).then(() => toast("복사했습니다.", "ok")) }, "HTML 복사"),
+            h("button", { onclick: (e) => { src.classList.toggle("hidden"); e.target.textContent = src.classList.contains("hidden") ? "소스 보기" : "소스 숨기기"; } }, "소스 보기"))));
+        continue;
+      }
+      if (lang === "html") { root.append(h("div", { class: "cl-code" }, h("pre", { class: "muted" }, "HTML 만드는 중…"))); continue; }
       root.append(h("div", { class: "cl-code" },
         h("pre", {}, code),
         h("div", { class: "cl-code-btns" },
