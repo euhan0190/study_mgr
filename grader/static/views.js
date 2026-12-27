@@ -601,18 +601,21 @@ function openPrintTab(path) {
     // 머리글: 첫 장 위의 제목·이름 칸 (학원 이름은 설정, 이름은 받는 학생)
     const HEAD_KEY = "grader.print.head";
     let head0 = {}; try { head0 = JSON.parse(localStorage.getItem(HEAD_KEY)) || {}; } catch { /* 처음 */ }
-    const headChk = h("input", { type: "checkbox", checked: head0.on !== false });
+    // 켜고 끄기는 쪽/문제 따로 기억: 쪽 출력은 원본이 줄어들므로 처음에는 꺼 둔다
+    const headOn = { prob: head0.on !== false, page: head0.pageOn === true };
+    const headChk = h("input", { type: "checkbox", checked: headOn[mode] });
     const headIn = Object.fromEntries([["title", "제목", 130, "확인 테스트"], ["sub", "부제 예) 유형 익히기", 150, ""],
       ["unit", "학년·단원 예) 중2-2 · Ⅰ. 삼각형의 성질", 250, ""], ["guide", "안내문 예) 풀이 과정을 쓰시오.", 230, ""]]
       .map(([k, ph, w, def]) => [k, h("input", { placeholder: ph, title: ph, value: head0[k] ?? def, maxlength: 120, style: `width:${w}px` })]));
     const headVals = () => Object.fromEntries(Object.entries(headIn).map(([k, el]) => [k, el.value.trim()]));
     const headBar = h("div", { class: "toolbar sub pr-head" },
-      h("label", { title: "첫 장 위에 학원 이름·제목·단원과 이름/날짜/맞은 개수 칸을, 다음 장부터는 학원 이름과 제목 한 줄을 넣습니다" }, headChk, " ", h("b", {}, "머리글")),
+      h("label", { title: "첫 장 위에 학원 이름·제목·단원과 이름/날짜/맞은 개수 칸을, 다음 장부터는 학원 이름과 제목 한 줄을 넣습니다. 쪽 출력은 머리글 자리만큼 원본 쪽을 줄여 넣습니다." }, headChk, " ", h("b", {}, "머리글")),
       Object.values(headIn),
       S.settings.academy_name ? null : h("span", { class: "muted small" }, "설정의 '학원·반 이름' 을 적으면 학원 이름도 들어갑니다"));
     function saveHead() {
+      headOn[mode] = headChk.checked;
       Object.values(headIn).forEach((el) => { el.disabled = !headChk.checked; });
-      localStorage.setItem(HEAD_KEY, JSON.stringify({ on: headChk.checked, ...headVals() }));
+      localStorage.setItem(HEAD_KEY, JSON.stringify({ on: headOn.prob, pageOn: headOn.page, ...headVals() }));
     }
     headBar.addEventListener("input", saveHead);
     saveHead();
@@ -678,7 +681,7 @@ function openPrintTab(path) {
     const watchPages = () => grid.querySelectorAll("figure").forEach((f) => { seen.unobserve(f); seen.observe(f); });
     let dragKey = "";
     function renderPicks() {
-      pickBar.style.display = headBar.style.display = mode === "prob" ? "" : "none";
+      pickBar.style.display = mode === "prob" ? "" : "none";
       if (mode !== "prob") return;
       info.textContent = `전체 ${total}쪽 · 고른 문제 ${picked.length}개`;
       fill(pickBar, h("b", {}, "고른 문제"),
@@ -702,6 +705,7 @@ function openPrintTab(path) {
     }
     function setMode(m) {
       mode = m; localStorage.setItem("grader.print.mode", m);
+      headChk.checked = headOn[m]; saveHead();
       const p = m === "prob";
       modeBtns.forEach((b) => b.classList.toggle("on", b.dataset.m === m));
       specBox.style.display = p ? "none" : "";
@@ -899,7 +903,7 @@ function openPrintTab(path) {
       busy = true; result.replaceChildren(h("span", { class: "muted" }, prob ? `${picked.length}문제 모으는 중…` : `${chosen.length}쪽 뽑는 중…`));
       try {
         if (recipIn.value.trim()) addRecip(recipIn.value);
-        const r = await api("POST", "/exams/extract", { path, ...(prob ? { items: picked.map(({ page, no, box, stem }) => ({ page, no, box, stem })), cols: +colSel.value, space: gapVal(), header: headChk.checked ? headVals() : null } : { pages: spec.value }), light: light.checked, stamp: stampChk.checked,
+        const r = await api("POST", "/exams/extract", { path, ...(prob ? { items: picked.map(({ page, no, box, stem }) => ({ page, no, box, stem })), cols: +colSel.value, space: gapVal() } : { pages: spec.value }), header: headChk.checked ? headVals() : null, light: light.checked, stamp: stampChk.checked,
           students: recips, footer: footIn.value, then });
         S.settings.print_footer = footIn.value;
         localStorage.setItem("grader.print.light", light.checked ? "1" : "0");

@@ -174,15 +174,19 @@ def _jpeg(p, dpi: int, clip=None) -> bytes:
 
 
 def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int = 150, reg=None,
-            keep_days: int = KEEP_DAYS, legacy: bool = False, copies: list[dict] | None = None) -> dict:
+            keep_days: int = KEEP_DAYS, legacy: bool = False, copies: list[dict] | None = None,
+            header: dict | None = None) -> dict:
     """쪽을 뽑아 PDF 하나로 만든다.
     reg(stamp.Registry) 가 있으면 쪽마다 아래에 QR·코드 꼬리말을 넣는다(원본 쪽은 띠 높이만큼 줄여 넣음).
     copies = [{"student": 이름, "note": 꼬리말 글}, …] — 학생마다 한 벌씩(출력번호도 따로) 이어 붙인다.
-    없으면 한 벌. note 가 있으면 QR 이 없어도 꼬리말 띠에 글을 찍는다."""
+    없으면 한 벌. note 가 있으면 QR 이 없어도 꼬리말 띠에 글을 찍는다.
+    header = {academy, title, sub, unit, guide}: 학생마다 첫 쪽 위에 머리글과 이름 칸, 다음 쪽부터는 한 줄
+    (원본 쪽은 머리글 높이만큼 더 줄여 넣음)."""
     import pymupdf
     from . import stamp
     dpi = max(72, min(int(dpi or 150), 600))
     copies = _copies(copies)
+    header = clean_header(header)
     pdf = _pdf_of(src)
     out_dir.mkdir(parents=True, exist_ok=True)
     _cleanup(out_dir, keep_days, legacy)
@@ -203,21 +207,22 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
             for pr in prints:
                 for i, n in enumerate(pages, 1):
                     p = d[n - 1]
-                    if not footer and not light:                 # 꼬리말 없음: 쪽을 통째로 옮긴다
+                    if not footer and not header and not light:  # 머리글·꼬리말 없음: 쪽을 통째로 옮긴다
                         new.insert_pdf(d, from_page=n - 1, to_page=n - 1)
                         continue
                     np = new.new_page(width=p.rect.width, height=p.rect.height)
-                    rect = stamp.content_rect(p.rect.width, p.rect.height) if footer else np.rect
-                    if light:
+                    top = _draw_header(np, header, pr["student"], None, i == 1, PAGE_TOP) if header else 0
+                    rect = stamp.content_rect(p.rect.width, p.rect.height, top, footer)
+                    if light or p.rotation:                 # 돌아간 쪽은 그림으로 (그대로 옮기면 잘린다)
                         if n not in jpeg:
-                            jpeg[n] = _jpeg(p, dpi)
+                            jpeg[n] = _jpeg(p, dpi if light else 300)
                         np.insert_image(rect, stream=jpeg[n])
                     else:
                         np.show_pdf_page(rect, d, n - 1)        # 원본 그대로(벡터) 옮긴다
                     if footer:
                         stamp.draw_footer(np, fid, n, pr["print_id"], i, len(pages), pr["note"])
-            if footer:
-                new.subset_fonts()                            # 꼬리말 한글 글꼴은 쓴 글자만 넣는다
+            if footer or header:
+                new.subset_fonts()                            # 머리글·꼬리말 한글 글꼴은 쓴 글자만 넣는다
             new.save(str(out), garbage=4, deflate=True)       # 안 쓰는 그림·글꼴은 빼고 저장
         finally:
             new.close()
@@ -238,6 +243,7 @@ SPACE_MM = 50                             # 문제 아래 풀이 여백 기본�
 
 
 HEAD_H, HEAD_GUIDE_H, RUN_H = 82, 20, 32  # 머리글 높이: 첫 장 / 안내문 줄 / 둘째 장부터 (pt)
+PAGE_TOP = 24                             # 쪽 출력의 머리글 위 여백 (원본 쪽을 덜 줄이려고 TOP 보다 좁게)
 _INK, _SUB, _LINE = (.1, .1, .1), (.27, .27, .27), (.47, .47, .47)
 
 
@@ -250,11 +256,12 @@ def clean_header(h) -> dict | None:
 
 
 class _Pen:
-    """한글 글 쓰기: 자리에 넘치면 글자를 줄이고, 그래도 넘치면 줄임표."""
+    """한글 글 쓰기: 자리에 넘치면 글자를 줄이고, 그래도 넘치면 줄임표.
+    k = 배율. 자리·크기는 A4 기준으로 적고, 종이가 크거나 작으면 그만큼 키우거나 줄여 그린다."""
 
-    def __init__(self, pg):
+    def __init__(self, pg, k: float = 1.0):
         import pymupdf
-        self.pg, self.f = pg, {}
+        self.pg, self.k, self.f = pg, k, {}
         for name, file in (("hdr", r"C:\Windows\Fonts\malgun.ttf"), ("hdb", r"C:\Windows\Fonts\malgunbd.ttf")):
             ok = Path(file).exists()
             self.f[name] = (name if ok else "korea", file if ok else None,
@@ -273,17 +280,27 @@ class _Pen:
         w = font.text_length(t, fontsize=size)
         x -= w if align == "r" else w / 2 if align == "c" else 0
         if t:
-            self.pg.insert_text((x, y), t, fontname=name, fontfile=file, fontsize=size, color=color)
+            self.pg.insert_text((x * self.k, y * self.k), t, fontname=name, fontfile=file, fontsize=size * self.k, color=color)
         return w
 
+    def line(self, x0, y0, x1, y1, width) -> None:
+        k = self.k
+        self.pg.draw_line((x0 * k, y0 * k), (x1 * k, y1 * k), color=_INK, width=width * k)
 
-def _draw_header(pg, h: dict, student: str, count: int, first: bool) -> None:
-    pen, x0, x1, y = _Pen(pg), SIDE, A4_W - SIDE, TOP
+    def rect(self, x0, y0, x1, y1, fill=None) -> None:
+        k = self.k
+        self.pg.draw_rect((x0 * k, y0 * k, x1 * k, y1 * k), color=_LINE, fill=fill, width=.7 * k)
+
+
+def _draw_header(pg, h: dict, student: str, count: int | None, first: bool, y: float = TOP) -> float:
+    """머리글을 그리고 그 아래 끝 높이(pt)를 돌려준다. count = 문제 수(모르면 None → 빈칸), y = 위 여백."""
+    k = min(pg.rect.width, pg.rect.height) / A4_W             # B4·B5 쪽도 A4 와 같은 비율로 보이게
+    pen, x0, x1 = _Pen(pg, k), SIDE, pg.rect.width / k - SIDE
     if not first:
         pen.text(x0, y + 9, h["academy"], 9.5, width=230)
         pen.text(x1, y + 9, " · ".join(v for v in (h["title"], h["unit"].split("·")[-1].strip()) if v), 9.5, width=280, align="r")
-        pg.draw_line((x0, y + 18), (x1, y + 18), color=_INK, width=.7)
-        return
+        pen.line(x0, y + 18, x1, y + 18, .7)
+        return (y + 22) * k
     tw, lw, rh = 165, 51, 20                                  # 오른쪽 표: 이름 · 날짜 · 맞은 개수
     tx, room = x1 - tw, x1 - tw - 14 - x0
     pen.text(x0, y + 10, h["academy"], 11, True, room)
@@ -294,16 +311,20 @@ def _draw_header(pg, h: dict, student: str, count: int, first: bool) -> None:
     pen.text(x0, y + 55, h["unit"], 9.5, width=room, color=_SUB)
     for i, name in enumerate(("이름", "날짜", "맞은 개수")):
         ry = y + i * rh
-        pg.draw_rect((tx, ry, tx + lw, ry + rh), color=_LINE, fill=(.95, .95, .95), width=.7)
-        pg.draw_rect((tx + lw, ry, x1, ry + rh), color=_LINE, width=.7)
+        pen.rect(tx, ry, tx + lw, ry + rh, (.95, .95, .95))
+        pen.rect(tx + lw, ry, x1, ry + rh)
         pen.text(tx + lw / 2, ry + 13.5, name, 9.5, align="c")
     mid = tx + lw + (tw - lw) / 2
     pen.text(mid, y + 13.5, student, 10.5, True, tw - lw - 10, "c")
     pen.text(mid - 14, y + rh + 13.5, "월", 9.5, align="c")
     pen.text(mid + 22, y + rh + 13.5, "일", 9.5, align="c")
-    pen.text(x1 - 8, y + 2 * rh + 13.5, f"/ {count}", 9.5, align="r")
-    pg.draw_line((x0, y + 68), (x1, y + 68), color=_INK, width=1.6)
+    if count is None:                                         # 쪽 출력: 문제 수를 몰라 손으로 적게 비워 둔다
+        pen.text(x1 - 40, y + 2 * rh + 13.5, "/", 9.5)
+    else:
+        pen.text(x1 - 8, y + 2 * rh + 13.5, f"/ {count}", 9.5, align="r")
+    pen.line(x0, y + 68, x1, y + 68, 1.6)
     pen.text(x0, y + 86, h["guide"], 10, width=x1 - x0)
+    return (y + (92 if h["guide"] else 72)) * k
 
 
 def _layout(blocks: list[dict], cols: int, gap: float, bottom: float, tops: tuple = (TOP, TOP)) -> list[list[dict]]:

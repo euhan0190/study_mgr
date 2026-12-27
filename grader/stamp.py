@@ -176,13 +176,13 @@ def draw_qr(pg, text: str, rect) -> None:
     sh.commit()
 
 
-def content_rect(width: float, height: float):
-    """원본 쪽을 넣을 자리: 아래 꼬리말 띠를 비우고, 비율을 지켜 가운데."""
+def content_rect(width: float, height: float, top: float = 0, footer: bool = True):
+    """원본 쪽을 넣을 자리: 위 머리글(top)과 아래 꼬리말 띠를 비우고, 비율을 지켜 가운데."""
     import pymupdf
-    s = (height - BAND_PT) / height
-    w = width * s
+    bottom = height - (BAND_PT if footer else 0)
+    w = width * (bottom - top) / height
     x0 = (width - w) / 2
-    return pymupdf.Rect(x0, 0, x0 + w, height - BAND_PT)
+    return pymupdf.Rect(x0, top, x0 + w, bottom)
 
 
 FONT_FILE = Path(r"C:\Windows\Fonts\malgunbd.ttf")     # 꼬리말 글(한글) — 맑은 고딕 굵게

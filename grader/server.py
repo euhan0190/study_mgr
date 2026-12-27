@@ -495,8 +495,8 @@ def exam_problems_save(q, b):
 
 @route("POST", "/api/exams/extract")
 def exam_extract(q, b):
-    """b: path, pages('3-7,10') 또는 items([{page, no, box, stem?}] 문제만 모으기) + cols(1|2)·space(풀이 여백 mm)·header({title, sub, unit, guide} 머리글),
-    light(bool), then('open'|'print'|'folder'|'')"""
+    """b: path, pages('3-7,10') 또는 items([{page, no, box, stem?}] 문제만 모으기) + cols(1|2)·space(풀이 여백 mm),
+    header({title, sub, unit, guide} 머리글, 없으면 안 넣음), light(bool), then('open'|'print'|'folder'|'')"""
     from . import printout
     p = _bank_file(b.get("path"))
     try:
@@ -514,10 +514,10 @@ def exam_extract(q, b):
         copies = [mk(st) for st in dict.fromkeys(names)] or [mk("")]
         args = (out_dir, bool(b.get("light")), int(b.get("dpi") or APP.s.print_dpi), _registry() if stamp_on else None)
         kw = {"keep_days": APP.s.print_keep_days, "copies": copies,
+              "header": {**b["header"], "academy": APP.s.academy_name} if isinstance(b.get("header"), dict) else None,
               "legacy": out_dir.resolve() == (APP.s.root / "출력").resolve()}
         if b.get("items") is not None:
-            r = printout.extract_items(p, b["items"], *args, **kw, cols=b.get("cols") or 2, space=printout.SPACE_MM if b.get("space") is None else b["space"],
-                                       header={**b["header"], "academy": APP.s.academy_name} if isinstance(b.get("header"), dict) else None)
+            r = printout.extract_items(p, b["items"], *args, **kw, cols=b.get("cols") or 2, space=printout.SPACE_MM if b.get("space") is None else b["space"])
         else:
             r = printout.extract(p, b.get("pages", ""), *args, **kw)
     except ValueError as e:
