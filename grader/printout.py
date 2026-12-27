@@ -142,6 +142,24 @@ def _cleanup(folder: Path, keep_days: int = KEEP_DAYS, legacy: bool = False) -> 
         _save_manifest(folder, keep)
 
 
+def _file_name(src: Path, what: str, light: bool, prints: list[dict]) -> str:
+    who = prints[0]["student"] if len(prints) == 1 else f"{len(prints)}명"
+    tag = "_".join(x for x in (who, prints[0]["print_id"] if len(prints) == 1 else "") if x)
+    return re.sub(r'[\\/:*?"<>|]', "_", f"{src.stem}_{what}{'_가볍게' if light else ''}{'_' + tag if tag else ''}.pdf")
+
+
+def _copies(copies) -> list[dict]:
+    return [c for c in (copies or []) if c.get("student") or c.get("note")] or [{"student": "", "note": ""}]
+
+
+def _jpeg(p, dpi: int, clip=None) -> bytes:
+    pix = p.get_pixmap(dpi=dpi, alpha=False, clip=clip)
+    img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
 def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int = 150, reg=None,
             keep_days: int = KEEP_DAYS, legacy: bool = False, copies: list[dict] | None = None) -> dict:
     """쪽을 뽑아 PDF 하나로 만든다.
@@ -151,7 +169,7 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
     import pymupdf
     from . import stamp
     dpi = max(72, min(int(dpi or 150), 600))
-    copies = [c for c in (copies or []) if c.get("student") or c.get("note")] or [{"student": "", "note": ""}]
+    copies = _copies(copies)
     pdf = _pdf_of(src)
     out_dir.mkdir(parents=True, exist_ok=True)
     _cleanup(out_dir, keep_days, legacy)
@@ -165,11 +183,7 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
             pc = reg.new_print(fid, src, pages, light=light, dpi=dpi if light else 0,
                                student=c.get("student", ""), note=c.get("note", "")) if reg else ""
             prints.append({"student": c.get("student", ""), "note": c.get("note", ""), "print_id": pc})
-        who = prints[0]["student"] if len(prints) == 1 else f"{len(prints)}명"
-        tag = "_".join(x for x in (who, prints[0]["print_id"] if len(prints) == 1 else "") if x)
-        name = re.sub(r'[\\/:*?"<>|]', "_", f"{src.stem}_{_spec_text(pages)}쪽{'_가볍게' if light else ''}"
-                                              f"{'_' + tag if tag else ''}.pdf")
-        out = out_dir / name
+        out = out_dir / _file_name(src, f"{_spec_text(pages)}쪽", light, prints)
         new = pymupdf.open()
         jpeg: dict[int, bytes] = {}                 # 가볍게: 학생 여러 명이어도 쪽 그림은 한 번만 그린다
         try:
@@ -183,11 +197,7 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
                     rect = stamp.content_rect(p.rect.width, p.rect.height) if footer else np.rect
                     if light:
                         if n not in jpeg:
-                            pix = p.get_pixmap(dpi=dpi, alpha=False)
-                            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                            buf = io.BytesIO()
-                            img.save(buf, format="JPEG", quality=85)
-                            jpeg[n] = buf.getvalue()
+                            jpeg[n] = _jpeg(p, dpi)
                         np.insert_image(rect, stream=jpeg[n])
                     else:
                         np.show_pdf_page(rect, d, n - 1)        # 원본 그대로(벡터) 옮긴다
@@ -204,4 +214,134 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
             reg.set_print_out(pr["print_id"], out)
     return {"file": str(out), "name": out.name, "pages": pages, "size": out.stat().st_size,
             "src_size": src.stat().st_size, "light": light, "dpi": dpi if light else 0,
+            "file_id": fid, "print_id": prints[0]["print_id"], "prints": prints}
+
+
+# ---------------------------------------------------------------- 문제만 골라 모으기
+A4_W, A4_H = 595.28, 841.89
+SIDE, TOP, COL_GAP = 34, 34, 22           # 종이 옆·위 여백, 단 사이 (pt)
+SPACES = {"none": 12, "normal": 90, "wide": 200}      # 문제 아래 풀이 공간 (pt)
+
+
+def _layout(blocks: list[dict], cols: int, gap: float, bottom: float) -> list[list[dict]]:
+    """문제들을 A4 에 차례로 놓는다 → 장마다 [{block, parts:[(조각, x, y, 배율)]}].
+    block = {"item", "parts": [{"page", "clip", "stem"}]}. 문제 하나는 단·쪽에서 나누지 않고, 넘칠 때만 줄인다."""
+    colw = (A4_W - 2 * SIDE - (cols - 1) * COL_GAP) / cols
+    full = bottom - TOP
+    sheets: list[list[dict]] = [[]]
+    col, y, seen = 0, TOP, None                       # seen: 이 장에서 바로 앞에 찍은 공통 지문
+    for b in blocks:
+        stem_key = next((p["key"] for p in b["parts"] if p["stem"]), None)
+
+        def fit(parts):
+            sizes = []
+            for p in parts:
+                s = min(1.0, colw / p["clip"].width)
+                sizes.append((p, s, p["clip"].height * s))
+            tall = sum(h for *_, h in sizes) + 6 * (len(sizes) - 1)
+            if tall > full:
+                k = full / tall
+                sizes = [(p, s * k, h * k) for p, s, h in sizes]
+                tall = full
+            return sizes, tall
+
+        short = [p for p in b["parts"] if not (p["stem"] and stem_key == seen)]
+        sizes, tall = fit(short)
+        if y > TOP and y + tall > bottom + .5:        # 다음 단·다음 장
+            col, y = col + 1, TOP
+            if col >= cols:
+                sheets.append([])
+                col, seen = 0, None
+                sizes, tall = fit(b["parts"])         # 새 장에는 공통 지문을 다시 넣는다
+        x, placed = SIDE + col * (colw + COL_GAP), []
+        for p, s, h in sizes:
+            placed.append((p, x, y, s))
+            y += h + 6
+        y += gap - 6
+        seen = stem_key
+        sheets[-1].append({"item": b["item"], "parts": placed})
+    return sheets
+
+
+def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = False, dpi: int = 150, reg=None,
+                  keep_days: int = KEEP_DAYS, legacy: bool = False, copies: list[dict] | None = None,
+                  cols: int = 2, space: str = "none") -> dict:
+    """고른 문제만 A4 에 모아 PDF 하나로 만든다. items = [{page, no, box, stem?}] (적은 순서대로).
+    출력 기록의 sheets 에 장마다 실린 문제를 남겨, 채점할 때 QR 로 어느 문제가 있는 장인지 찾는다."""
+    import pymupdf
+    from . import problems, stamp
+    if not items:
+        raise ValueError("출력할 문제를 고르세요.")
+    if len(items) > 500:
+        raise ValueError("한 번에 500문제까지 출력할 수 있습니다.")
+    dpi = max(72, min(int(dpi or 150), 600))
+    cols, gap = (1 if int(cols or 2) == 1 else 2), SPACES.get(space, SPACES["none"])
+    copies = _copies(copies)
+    try:
+        nums = [int(it.get("page")) for it in items]
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("문제 목록이 잘못되었습니다.")
+    items = [{**c, "page": n} for c, n in zip(problems.clean_items(items), nums)]
+    pdf = _pdf_of(src)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _cleanup(out_dir, keep_days, legacy)
+    fid = reg.file_id(src) if reg else ""
+    footer = bool(reg) or any(c.get("note") for c in copies)
+    with _LOCK:
+        d = _doc(pdf)
+        blocks = []
+        for it in items:
+            if not 1 <= it["page"] <= d.page_count:
+                raise ValueError(f"1~{d.page_count}쪽만 있습니다: {it['page']}")
+            r = d[it["page"] - 1].rect
+            parts = []
+            for name in ("stem", "box"):
+                if it.get(name):
+                    b = it[name]
+                    parts.append({"page": it["page"], "stem": name == "stem", "key": (it["page"], *b),
+                                  "clip": pymupdf.Rect(b[0] * r.width, b[1] * r.height, b[2] * r.width, b[3] * r.height)})
+            blocks.append({"item": it, "parts": parts})
+        sheets = _layout(blocks, cols, gap, A4_H - (stamp.BAND_PT + 6 if footer else TOP))
+        pages = sorted({it["page"] for it in items})
+        log = [[{"no": b["item"]["no"], "page": b["item"]["page"], "box": b["item"]["box"]} for b in s] for s in sheets]
+        prints = []
+        for c in copies:
+            pc = reg.new_print(fid, src, pages, light=light, dpi=dpi if light else 0, student=c.get("student", ""),
+                               note=c.get("note", ""), sheets=log) if reg else ""
+            prints.append({"student": c.get("student", ""), "note": c.get("note", ""), "print_id": pc})
+        first = items[0]["no"] or f"{items[0]['page']}쪽"
+        what = f"문제 {first}" + (f" 외 {len(items) - 1}" if len(items) > 1 else "")
+        out = out_dir / _file_name(src, what, light, prints)
+        new = pymupdf.open()
+        jpeg: dict[tuple, bytes] = {}
+        try:
+            for pr in prints:
+                for i, s in enumerate(sheets, 1):
+                    np = new.new_page(width=A4_W, height=A4_H)
+                    for b in s:
+                        for p, x, y, k in b["parts"]:
+                            sp, clip = d[p["page"] - 1], p["clip"]
+                            rect = pymupdf.Rect(x, y, x + clip.width * k, y + clip.height * k)
+                            if light or sp.rotation:              # 돌아간 쪽은 그림으로 (자리 계산이 확실하다)
+                                if p["key"] not in jpeg:
+                                    jpeg[p["key"]] = _jpeg(sp, dpi if light else 300, clip)
+                                np.insert_image(rect, stream=jpeg[p["key"]])
+                            else:
+                                np.show_pdf_page(rect, d, p["page"] - 1, clip=clip)
+                    if cols == 2:
+                        np.draw_line((A4_W / 2, TOP), (A4_W / 2, A4_H - (stamp.BAND_PT + 6 if footer else TOP)),
+                                     color=(.85, .85, .85), width=.4)
+                    if footer:
+                        stamp.draw_footer(np, fid, s[0]["item"]["page"], pr["print_id"], i, len(sheets), pr["note"], sheet=i)
+            if footer:
+                new.subset_fonts()
+            new.save(str(out), garbage=4, deflate=True)
+        finally:
+            new.close()
+    _save_manifest(out_dir, _manifest(out_dir) + [out.name])
+    if reg:
+        for pr in prints:
+            reg.set_print_out(pr["print_id"], out)
+    return {"file": str(out), "name": out.name, "pages": pages, "sheets": len(sheets), "problems": len(items),
+            "size": out.stat().st_size, "src_size": src.stat().st_size, "light": light, "dpi": dpi if light else 0,
             "file_id": fid, "print_id": prints[0]["print_id"], "prints": prints}

@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .config import APP_DIR, DATA_DIR, FROZEN, VERSION, ensure_folders, save_settings, Settings
+from .config import APP_DIR, DATA_DIR, FROZEN, VERSION, backup_settings, ensure_folders, save_settings, Settings
 
 log = logging.getLogger("grader")
 
@@ -235,13 +235,13 @@ def _apply_exe() -> dict:
 
 
 # 프로그램을 끈 뒤 파일을 바꾸고 다시 띄우는 배치. 경로는 환경 변수로 넘긴다(한글 경로 안전).
-# _internal 만 통째로 맞추고(/MIR), 나머지는 덮어쓰기만 한다(/E) → 프로그램 폴더의 data 등은 지우지 않는다.
+# _internal 만 통째로 맞추고(/MIR), 나머지는 덮어쓰기만 한다(/E) → 프로그램 폴더의 data 등은 지우지도 덮어쓰지도 않는다.
 _SWAP_BAT = r"""@echo off
 :wait
 tasklist /FI "PID eq %OLD_PID%" 2>nul | find "%OLD_PID%" >nul && (timeout /t 1 /nobreak >nul & goto wait)
 timeout /t 2 /nobreak >nul
 robocopy "%SRC%\_internal" "%DST%\_internal" /MIR /R:15 /W:2 /NFL /NDL /NJH /NJS /NP > "%LOGF%" 2>&1
-robocopy "%SRC%" "%DST%" /E /XD "%SRC%\_internal" /R:15 /W:2 /NFL /NDL /NJH /NJS /NP >> "%LOGF%" 2>&1
+robocopy "%SRC%" "%DST%" /E /XD "%SRC%\_internal" "%SRC%\data" /R:15 /W:2 /NFL /NDL /NJH /NJS /NP >> "%LOGF%" 2>&1
 start "" "%DST%\%EXE%"
 """
 
@@ -256,6 +256,7 @@ def _swap_and_restart() -> None:
 
 
 def apply() -> dict:
+    backup_settings()                       # 설정은 갱신이 건드리지 않지만, 만약을 위해 한 벌 둔다
     if FROZEN:
         return _apply_exe()
     res = _apply_git() if is_git() else _apply_zip()

@@ -8,6 +8,7 @@
   (앱이 토큰을 붙여 전달하는 MCP HTTP 프록시, 실행마다 바뀌는 X-Grader-Key 필요)를 `sigma` 서버로 넘긴다.
   변경(prepare_change/apply_change)은 설정 `sigma_allow_write` 가 켜져 있을 때만.
 - 채점 결과 저장·재시험지·보고서: `grader/service.py`, `grader/pdfout.py`, 기록·히스토리: `grader/storage.py`.
+- 일부 출력: 쪽 뽑기·문제 모으기 `grader/printout.py`, 문제 네모 찾기 `grader/problems.py`(책마다 번호 글꼴을 익힘), QR `grader/stamp.py`.
 - 개발 실행: `.venv\Scripts\python.exe app.py` (창) / `app.py --server` (서버만) / `--selftest`.
 - 배포본: `powershell -ExecutionPolicy Bypass -File build.ps1` → `dist\학습관리\` + zip.
 - 학생 사진·채점 기록은 개인정보다. 카톡은 자동 전송하지 않는다(반자동).

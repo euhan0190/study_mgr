@@ -109,7 +109,7 @@ function openGradeTab(student) {
           caps[it.photo]?.append(h("span", { class: "badge ok", style: "margin-left:4px", title: c.file || "문제은행에서 파일을 찾지 못함" }, `QR ${c.page}쪽`));
         const fs = r.files.filter((f) => f.found);
         if (fs.length) info.append(h("div", { class: "qr-found" }, "📎 출력물 QR: ",
-          fs.map((f) => h("span", { title: f.file }, h("b", {}, f.name), ` ${f.pages.join(", ")}쪽 `)),
+          fs.map((f) => h("span", { title: f.file }, h("b", {}, f.name), f.problems?.length ? ` 문제 ${f.problems.map((x) => x.no || `(${x.page}쪽)`).join(", ")} ` : ` ${f.pages.join(", ")}쪽 `)),
           h("span", { class: "muted" }, "— Claude 가 이 파일·쪽으로 채점합니다")));
         const who = [...new Set(r.files.flatMap((f) => f.students || []))];
         if (who.length) info.append(h("div", { class: who.some((w) => w !== student) ? "qr-warn" : "qr-found" },
@@ -574,6 +574,121 @@ function openPrintTab(path) {
     const jump = h("input", { type: "number", min: 1, placeholder: "쪽", style: "width:70px", title: "이 쪽으로 가기 (Enter)" });
     let total = 0, chosen = [], last = 0, busy = false;
     const thumb = (n, side) => "/api/exams/page_thumb?" + qs({ path, page: n, side });
+    // ---- 문제 고르기: 쪽마다 찾은 문제 네모(비율 0~1)를 쪽 그림 위에 겹쳐 보이고, 고른 것만 새 종이에 모아 찍는다
+    let mode = localStorage.getItem("grader.print.mode") === "prob" ? "prob" : "page";
+    let picked = [], handOrder = false;                 // picked: [{key, page, no, box, stem}]
+    const probs = new Map(), waiting = new Map();       // 쪽 → {w, h, items, manual, text}
+    const pkey = (n, it) => n + ":" + it.box.join(",");
+    const isOn = (n, it) => picked.some((p) => p.key === pkey(n, it));
+    const pickBar = h("div", { class: "toolbar sub pr-picks" });
+    const optSel = (key, opts, title) => {
+      const el = h("select", { title, onchange: () => localStorage.setItem(key, el.value) }, opts.map(([v, t]) => h("option", { value: v }, t)));
+      const v = localStorage.getItem(key); if (opts.some((o) => o[0] === v)) el.value = v;
+      return el;
+    };
+    const colSel = optSel("grader.print.cols", [["2", "2단"], ["1", "1단"]], "한 장에 놓는 단 수");
+    const spaceSel = optSel("grader.print.space", [["none", "풀이 공간 없음"], ["normal", "풀이 공간 보통"], ["wide", "풀이 공간 넓게"]], "문제 아래에 비워 둘 자리");
+    function loadProbs(n) {
+      if (probs.has(n)) return Promise.resolve(probs.get(n));
+      if (!waiting.has(n)) waiting.set(n, api("GET", "/exams/problems?" + qs({ path, page: n }))
+        .then((r) => { probs.set(n, r); return r; }).finally(() => waiting.delete(n)));
+      return waiting.get(n);
+    }
+    function sortPicks() {
+      if (handOrder) return;
+      const at = (p) => (probs.get(p.page)?.items || []).findIndex((it) => pkey(p.page, it) === p.key);
+      picked.sort((a, b) => a.page - b.page || at(a) - at(b));
+    }
+    function setPick(n, items, on) {
+      for (const it of items) {
+        const key = pkey(n, it);
+        if (!on) picked = picked.filter((p) => p.key !== key);
+        else if (!picked.some((p) => p.key === key)) picked.push({ key, page: n, no: it.no, box: it.box, stem: it.stem });
+      }
+      sortPicks(); renderPicks(); drawBoxes(n);
+    }
+    function togglePage(n) {
+      const r = probs.get(n); if (!r?.items.length) return;
+      setPick(n, r.items, !r.items.every((it) => isOn(n, it)));
+    }
+    /** 쪽 그림 위의 네모들. 그림과 같은 비율의 viewBox 라 어떤 크기에서도 자리가 맞는다. */
+    function boxSvg(n, r, onPick) {
+      const el = svg("svg", { class: "pb", viewBox: `0 0 ${r.w} ${r.h}`, preserveAspectRatio: "xMidYMid meet" });
+      const rect = (b, cls) => svg("rect", { class: cls, x: b[0] * r.w, y: b[1] * r.h, width: (b[2] - b[0]) * r.w, height: (b[3] - b[1]) * r.h, rx: 3 });
+      for (const it of r.items) {
+        const g = svg("g", { class: "pb-it" + (isOn(n, it) ? " on" : "") });
+        if (it.stem) g.append(rect(it.stem, "stem"));
+        g.append(rect(it.box, "box"));
+        const tip = svg("title"); tip.textContent = `${it.no || "번호 없음"}${it.stem ? " (공통 지문도 함께 출력)" : ""}`; g.append(tip);
+        g.addEventListener("click", (e) => { e.stopPropagation(); onPick(it); });
+        el.append(g);
+      }
+      return el;
+    }
+    function drawBoxes(n) {
+      const f = grid.querySelector(`figure[data-n="${n}"]`); if (!f) return;
+      f.querySelector("svg.pb")?.remove();
+      const cap = f.querySelector("figcaption"), r = probs.get(n);
+      if (mode !== "prob") { cap.textContent = `${n}쪽`; cap.title = ""; return; }
+      if (!r) { cap.textContent = `${n}쪽 · 찾는 중…`; return; }
+      f.append(boxSvg(n, r, (it) => setPick(n, [it], !isOn(n, it))));
+      const on = r.items.filter((it) => isOn(n, it)).length;
+      cap.textContent = `${n}쪽 · ` + (r.items.length ? `문제 ${on ? on + "/" : ""}${r.items.length}개` : "문제 못 찾음") + (r.manual ? " ✏" : "");
+      cap.title = r.items.length ? "누르면 이 쪽의 문제를 모두 고르기/풀기" : "두 번 클릭해 크게 본 뒤 ✏ 로 네모를 그리세요";
+      f.classList.toggle("on", on > 0);
+    }
+    const seen = new IntersectionObserver((es) => {      // 보이는 쪽만 찾는다 (빨리 지나친 쪽은 건너뛴다)
+      for (const e of es) {
+        const f = e.target, n = +f.dataset.n;
+        f._see = e.isIntersecting;
+        if (!f._see || mode !== "prob" || probs.has(n)) continue;
+        setTimeout(() => {
+          if (f._see && mode === "prob") loadProbs(n).then(() => drawBoxes(n)).catch((x) => { f.querySelector("figcaption").textContent = `${n}쪽 · ${x.message}`; });
+        }, 150);
+      }
+    }, { rootMargin: "200px" });
+    const watchPages = () => grid.querySelectorAll("figure").forEach((f) => { seen.unobserve(f); seen.observe(f); });
+    let dragKey = "";
+    function renderPicks() {
+      pickBar.style.display = mode === "prob" ? "" : "none";
+      if (mode !== "prob") return;
+      info.textContent = `전체 ${total}쪽 · 고른 문제 ${picked.length}개`;
+      fill(pickBar, h("b", {}, "고른 문제"),
+        h("span", { class: "pr-recips" }, picked.length ? picked.map((p) => {
+          const c = h("span", { class: "chip", draggable: "true", title: `${p.page}쪽 — 끌어서 순서 바꾸기, 누르면 그 쪽으로` },
+            h("span", { onclick: () => grid.querySelector(`figure[data-n="${p.page}"]`)?.scrollIntoView({ block: "center" }) }, p.no || `${p.page}쪽 문제`),
+            h("span", { class: "x", title: "빼기", onclick: () => { picked = picked.filter((x) => x !== p); renderPicks(); drawBoxes(p.page); } }, "✕"));
+          c.addEventListener("dragstart", (e) => { dragKey = p.key; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.no || ""); });
+          c.addEventListener("dragover", (e) => { if (dragKey) e.preventDefault(); });
+          c.addEventListener("drop", (e) => {
+            e.preventDefault();
+            const a = picked.findIndex((x) => x.key === dragKey), b = picked.indexOf(p); dragKey = "";
+            if (a < 0 || a === b) return;
+            const [m] = picked.splice(a, 1); picked.splice(b, 0, m); handOrder = true; renderPicks();
+          });
+          c.addEventListener("dragend", () => { dragKey = ""; });
+          return c;
+        }) : h("span", { class: "muted small" }, "(쪽 그림에서 문제 네모를 누르세요)")),
+        handOrder && picked.length ? h("button", { title: "교재에 나온 순서로 되돌리기", onclick: () => { handOrder = false; sortPicks(); renderPicks(); } }, "원본 순서") : null,
+        h("span", { class: "sep" }), colSel, spaceSel);
+    }
+    function setMode(m) {
+      mode = m; localStorage.setItem("grader.print.mode", m);
+      const p = m === "prob";
+      modeBtns.forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+      specBox.style.display = p ? "none" : "";
+      grid.classList.toggle("probs", p);
+      help.textContent = (p ? "문제 네모 클릭: 고르기/풀기 · 쪽 이름 클릭: 그 쪽 모두 · 두 번 클릭: 크게 보기(✏ 네모 고치기) · Ctrl+휠·−/+: 미리보기 크기"
+        : "쪽 그림 클릭: 고르기/풀기 · Shift+클릭: 앞에 고른 쪽부터 여기까지 · 두 번 클릭: 크게 보기(← → 로 넘기기) · Ctrl+휠·−/+: 미리보기 크기") + keepText;
+      grid.querySelectorAll("figure").forEach((f) => { f.classList.remove("on"); drawBoxes(+f.dataset.n); });
+      renderPicks();
+      if (p) watchPages(); else sync(false);
+    }
+    const modeBtns = [["page", "쪽", "쪽을 통째로 골라 출력"], ["prob", "문제", "문제만 골라 새 종이에 모아 출력"]]
+      .map(([m, t, title]) => h("button", { "data-m": m, title, onclick: () => setMode(m) }, t));
+    const specBox = h("label", {}, "쪽 ", spec);
+    const keepText = ` · 만든 PDF 는 ${S.settings.print_dir} 에 ` + (S.settings.print_keep_days > 0 ? `${S.settings.print_keep_days}일 둡니다` : "지우지 않고 둡니다") + " (설정에서 바꿈)";
+    const help = h("div", { class: "muted small pr-help" });
     function sync(fromInput) {
       if (fromInput) chosen = parsePageSpec(spec.value, total); else spec.value = pageSpecText(chosen);
       grid.querySelectorAll("figure").forEach((f) => f.classList.toggle("on", chosen.includes(+f.dataset.n)));
@@ -592,13 +707,105 @@ function openPrintTab(path) {
       const title = h("b"), pickBtn = h("button", {}), cnt = h("span", { class: "muted small" });
       const prev = h("button", { class: "pz-nav l", title: "앞 쪽 (←)" }, "‹"), next = h("button", { class: "pz-nav r", title: "다음 쪽 (→)" }, "›");
       const back = h("div", { class: "modal-back pz-back" });
+      const wrap = h("div", { class: "pz-wrap" }, img);
+      const helpZ = h("div", { class: "muted small pz-help" });
+      // ✏ 네모 고치기: 빈 곳을 끌면 새 네모, 네모를 끌면 옮기기, 모서리를 끌면 크기. 바꿀 때마다 쪽 단위로 저장된다.
+      let editing = false, sel = -1;
+      const editBtn = h("button", { title: "문제 네모를 직접 그리거나 고칩니다 (이 파일에 저장됨)", onclick: () => { editing = !editing; sel = -1; show(n); } });
+      const autoBtn = h("button", { title: "직접 고친 것을 지우고 자동으로 찾은 네모로", onclick: () => saveBoxes(null) }, "자동으로 되돌리기");
+      const noIn = h("input", { placeholder: "문제 번호", style: "width:90px", maxlength: 20 });
+      const delBtn = h("button", { class: "danger", onclick: () => delSel() }, "네모 삭제");
+      noIn.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter" || e.key === "Escape") noIn.blur(); });
+      noIn.addEventListener("change", () => { const r = probs.get(n); if (r?.items[sel]) saveBoxes(r.items.map((it, i) => i === sel ? { ...it, no: noIn.value.trim() } : it)); });
+      function delSel() { const r = probs.get(n); if (r?.items[sel]) { const l = r.items.filter((_, i) => i !== sel); sel = -1; saveBoxes(l); } }
+      async function saveBoxes(items) {
+        const k = n, before = probs.get(k)?.items || [];
+        const was = before.map((it) => isOn(k, it));
+        const r = await safe(() => api("POST", "/exams/problems", { path, page: k, items }));
+        if (!r) { if (k === n) drawZoom(); return; }
+        probs.set(k, r);
+        // 고른 문제가 고쳐졌으면 새 네모로 바꿔 둔다 (지웠으면 뺀다)
+        const keep = items && items.length >= before.length ? (i) => r.items[i] : (i) => r.items.find((x) => pkey(k, x) === pkey(k, before[i]));
+        picked = picked.flatMap((p) => {
+          if (p.page !== k) return [p];
+          const i = before.findIndex((it) => pkey(k, it) === p.key), it = was[i] ? (items ? keep(i) : r.items.find((x) => x.no === before[i].no)) : null;
+          return it ? [{ key: pkey(k, it), page: k, no: it.no, box: it.box, stem: it.stem }] : [];
+        });
+        picked = picked.filter((p, i) => picked.findIndex((x) => x.key === p.key) === i);
+        sortPicks(); renderPicks(); drawBoxes(k);
+        if (k === n) drawZoom();
+      }
+      function drawZoom() {
+        wrap.querySelector("svg")?.remove();
+        const r = probs.get(n), p = mode === "prob";
+        for (const [el, on] of [[editBtn, p], [autoBtn, p && editing && r?.manual], [noIn, p && editing && sel >= 0], [delBtn, p && editing && sel >= 0]]) el.style.display = on ? "" : "none";
+        editBtn.textContent = editing ? "✔ 고치기 끝" : "✏ 네모 고치기"; editBtn.className = editing ? "primary" : "";
+        helpZ.textContent = !p ? "← → 쪽 넘기기 · 마우스 휠도 됨 · Home/End 처음·끝 · Space 고르기/풀기 · Esc 닫기"
+          : editing ? "빈 곳 끌기: 새 네모 · 네모 끌기: 옮기기 · 모서리 끌기: 크기 · Delete: 삭제 · 바꾸면 바로 저장됩니다"
+          : r && !r.items.length ? (r.text ? "이 쪽에서 문제를 찾지 못했습니다" : "글자가 없는 스캔 쪽이라 자동으로 찾지 못합니다") + " — ✏ 네모 고치기 로 직접 그리세요"
+          : "문제 네모 클릭: 고르기/풀기 · ← → 쪽 넘기기 · Space 이 쪽 모두 · Esc 닫기";
+        if (!p) return;
+        const on = r ? r.items.filter((it) => isOn(n, it)).length : 0;
+        pickBtn.textContent = !r ? "찾는 중…" : `이 쪽 모두 (${on}/${r.items.length})`; pickBtn.className = on ? "primary" : "";
+        cnt.textContent = picked.length ? `고른 문제 ${picked.length}개` : "";
+        if (!r) return;
+        const el = boxSvg(n, r, (it) => { if (!editing) { setPick(n, [it], !isOn(n, it)); drawZoom(); } });
+        el.classList.toggle("edit", editing);
+        if (editing) startEdit(el, r);
+        wrap.append(el);
+      }
+      function startEdit(el, r) {
+        const gs = [...el.querySelectorAll("g.pb-it")];
+        const at = (e) => { const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(el.getScreenCTM().inverse()); return [Math.min(1, Math.max(0, q.x / r.w)), Math.min(1, Math.max(0, q.y / r.h))]; };
+        const place = (node, b) => { node.setAttribute("x", b[0] * r.w); node.setAttribute("y", b[1] * r.h); node.setAttribute("width", (b[2] - b[0]) * r.w); node.setAttribute("height", (b[3] - b[1]) * r.h); };
+        const dots = [];
+        if (r.items[sel]) {
+          gs[sel].classList.add("sel");
+          for (const c of [0, 1, 2, 3]) { const d = svg("circle", { class: "pb-dot", r: Math.max(4, r.w / 130), "data-c": c }); dots.push(d); el.append(d); }
+          setDots(r.items[sel].box);
+        }
+        function setDots(b) { dots.forEach((d, c) => { d.setAttribute("cx", (c & 1 ? b[2] : b[0]) * r.w); d.setAttribute("cy", (c & 2 ? b[3] : b[1]) * r.h); }); }
+        el.addEventListener("pointerdown", (e) => {
+          if (e.button) return;
+          e.preventDefault(); noIn.blur();
+          const corner = e.target.dataset?.c, i = corner != null ? sel : gs.findIndex((g) => g.contains(e.target));
+          const from = at(e), b0 = i >= 0 ? r.items[i].box : [...from, ...from];
+          const node = i >= 0 ? gs[i].querySelector(".box") : svg("rect", { class: "box new" });
+          if (i < 0) el.append(node);
+          let b = b0, moved = false;
+          const move = (ev) => {
+            const q = at(ev), dx = q[0] - from[0], dy = q[1] - from[1];
+            if (Math.abs(dx) * r.w + Math.abs(dy) * r.h > 3) moved = true;
+            if (!moved) return;
+            if (corner != null) { b = [...b0]; b[corner & 1 ? 2 : 0] = q[0]; b[corner & 2 ? 3 : 1] = q[1]; }
+            else if (i < 0) b = [from[0], from[1], q[0], q[1]];
+            else { const mx = Math.min(1 - b0[2], Math.max(-b0[0], dx)), my = Math.min(1 - b0[3], Math.max(-b0[1], dy)); b = [b0[0] + mx, b0[1] + my, b0[2] + mx, b0[3] + my]; }
+            b = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+            place(node, b); if (i === sel) setDots(b);
+          };
+          const up = async () => {
+            el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up);
+            const big = b[2] - b[0] >= .01 && b[3] - b[1] >= .005;
+            if (!moved || !big) { sel = i; noIn.value = r.items[i]?.no || ""; return drawZoom(); }
+            const items = r.items.map((it, k) => k === i ? { ...it, box: b } : it);
+            if (i < 0) items.push({ no: "", box: b });
+            sel = i < 0 ? items.length - 1 : i; noIn.value = items[sel].no;
+            await saveBoxes(items);
+            if (i < 0) noIn.focus();
+          };
+          el.setPointerCapture(e.pointerId);
+          el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+        });
+      }
       const close = () => {
         back.remove(); document.removeEventListener("keydown", onKey, true);
         grid.querySelector(`figure[data-n="${n}"]`)?.scrollIntoView({ block: "nearest" });
       };
       const side = Math.min(1600, Math.round(1400 * Math.min(window.devicePixelRatio || 1, 1.15)));
       function show(k) {
-        n = Math.min(Math.max(k, 1), total);
+        k = Math.min(Math.max(k, 1), total);
+        if (k !== n) sel = -1;
+        n = k;
         img.src = thumb(n, side);
         title.textContent = `${name} — ${n} / ${total}쪽`;
         const on = chosen.includes(n);
@@ -607,12 +814,16 @@ function openPrintTab(path) {
         prev.disabled = n <= 1; next.disabled = n >= total;
         cnt.textContent = chosen.length ? `고른 쪽 ${chosen.length}개` : "";
         if (n < total) new Image().src = thumb(n + 1, side);     // 다음 쪽 미리 받아 두기
+        drawZoom();
+        if (mode === "prob" && !probs.has(n)) loadProbs(n).then(() => { drawBoxes(k); if (k === n) drawZoom(); }).catch((e) => { if (k === n) helpZ.textContent = e.message; });
       }
-      const pick = () => { toggle(n, { shiftKey: false }); show(n); };
+      const pick = () => { if (mode === "prob") { togglePage(n); drawZoom(); } else { toggle(n, { shiftKey: false }); show(n); } };
       pickBtn.addEventListener("click", pick);
       prev.addEventListener("click", () => show(n - 1));
       next.addEventListener("click", () => show(n + 1));
       const onKey = (e) => {
+        if (e.target === noIn) return;
+        if (editing && sel >= 0 && e.key === "Delete") { delSel(); e.preventDefault(); e.stopPropagation(); return; }
         const k = e.key, go = { ArrowLeft: -1, ArrowUp: -1, PageUp: -1, ArrowRight: 1, ArrowDown: 1, PageDown: 1 }[k];
         if (go) show(n + go);
         else if (k === "Home") show(1);
@@ -625,9 +836,9 @@ function openPrintTab(path) {
       back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
       back.addEventListener("wheel", (e) => { if (!e.ctrlKey) { e.preventDefault(); show(n + (e.deltaY > 0 ? 1 : -1)); } }, { passive: false });
       back.append(h("div", { class: "modal pz" },
-        h("header", {}, title, h("span", { class: "spacer" }), cnt, pickBtn, h("span", { class: "x", title: "닫기 (Esc)", onclick: close }, "✕")),
-        h("div", { class: "pz-body" }, prev, img, next),
-        h("div", { class: "muted small pz-help" }, "← → 쪽 넘기기 · 마우스 휠도 됨 · Home/End 처음·끝 · Space 고르기/풀기 · Esc 닫기")));
+        h("header", {}, title, h("span", { class: "spacer" }), noIn, delBtn, autoBtn, editBtn, cnt, pickBtn, h("span", { class: "x", title: "닫기 (Esc)", onclick: close }, "✕")),
+        h("div", { class: "pz-body" }, prev, wrap, next),
+        helpZ));
       document.addEventListener("keydown", onKey, true);
       $("#modal-root").append(back);
       show(n);
@@ -653,16 +864,18 @@ function openPrintTab(path) {
     sizeIn.addEventListener("input", () => setSize(+sizeIn.value));
     async function make(then) {
       if (busy) return;
-      chosen = parsePageSpec(spec.value, total);
-      if (!chosen.length) return toast("출력할 쪽을 고르세요. 쪽 그림을 클릭하거나 '3-7, 10' 처럼 적습니다.", "err");
-      busy = true; result.replaceChildren(h("span", { class: "muted" }, `${chosen.length}쪽 뽑는 중…`));
+      const prob = mode === "prob";
+      if (prob && !picked.length) return toast("출력할 문제를 고르세요. 쪽 그림에서 문제 네모를 누릅니다.", "err");
+      if (!prob) chosen = parsePageSpec(spec.value, total);
+      if (!prob && !chosen.length) return toast("출력할 쪽을 고르세요. 쪽 그림을 클릭하거나 '3-7, 10' 처럼 적습니다.", "err");
+      busy = true; result.replaceChildren(h("span", { class: "muted" }, prob ? `${picked.length}문제 모으는 중…` : `${chosen.length}쪽 뽑는 중…`));
       try {
         if (recipIn.value.trim()) addRecip(recipIn.value);
-        const r = await api("POST", "/exams/extract", { path, pages: spec.value, light: light.checked, stamp: stampChk.checked,
+        const r = await api("POST", "/exams/extract", { path, ...(prob ? { items: picked.map(({ page, no, box, stem }) => ({ page, no, box, stem })), cols: +colSel.value, space: spaceSel.value } : { pages: spec.value }), light: light.checked, stamp: stampChk.checked,
           students: recips, footer: footIn.value, then });
         S.settings.print_footer = footIn.value;
         localStorage.setItem("grader.print.light", light.checked ? "1" : "0");
-        fill(result, h("span", {}, "✔ ", h("b", {}, r.name), ` · ${r.pages.length}쪽 · ${fmtMB(r.size)} (원본 ${fmtMB(r.src_size)})`
+        fill(result, h("span", {}, "✔ ", h("b", {}, r.name), ` · ${r.problems ? `${r.problems}문제 · A4 ${r.sheets}장` : `${r.pages.length}쪽`} · ${fmtMB(r.size)} (원본 ${fmtMB(r.src_size)})`
           + (r.light ? ` · ${r.dpi}dpi` : "")),
           r.print_id ? h("span", { class: "badge ok", title: `파일번호 F:${r.file_id} · 출력번호 ${r.prints.map((x) => "P:" + x.print_id + (x.student ? " " + x.student : "")).join(", ")} — 쪽 아래 QR 로 채점 때 교재·쪽·학생을 찾습니다` },
             r.prints.length > 1 ? `QR ${r.prints.length}명` : `QR P:${r.print_id}`) : null,
@@ -676,14 +889,14 @@ function openPrintTab(path) {
     }
     t.pane.append(
       h("div", { class: "toolbar" }, h("b", { title: path }, "🖨 " + name), h("span", { class: "sep" }),
-        h("label", {}, "쪽"), spec,
+        h("span", { class: "pr-mode" }, modeBtns), specBox,
         h("label", { title: `쪽을 그림으로 다시 그려 파일을 아주 작게 만듭니다(${dpi}dpi — 설정에서 바꿈). 원본 그림이 커서 프린트가 오래 걸릴 때 켜세요. 글자가 조금 덜 선명할 수 있습니다.` },
           light, ` 가볍게(빠른 프린트, ${dpi}dpi)`),
         h("label", { title: "쪽 아래에 작은 QR·코드를 넣습니다(원본은 약 6% 줄어듦). 학생이 풀어서 사진을 보내면 채점 때 어느 교재 몇 쪽인지 바로 찾습니다." },
           stampChk, " QR 꼬리말"),
         h("button", { class: "primary", onclick: () => make("print") }, "🖨 바로 인쇄"),
         h("button", { onclick: () => make("open") }, "PDF 만들어 열기"),
-        h("button", { onclick: () => { chosen = []; sync(false); } }, "선택 지우기"),
+        h("button", { onclick: () => { if (mode === "prob") { picked = []; handOrder = false; grid.querySelectorAll("figure").forEach((f) => drawBoxes(+f.dataset.n)); renderPicks(); } else { chosen = []; sync(false); } } }, "선택 지우기"),
         h("span", { class: "spacer" }),
         h("span", { class: "pr-size" }, h("button", { title: "작게", onclick: () => setSize(+sizeIn.value - 40) }, "−"), sizeIn,
           h("button", { title: "크게", onclick: () => setSize(+sizeIn.value + 40) }, "+"), sizeTxt),
@@ -691,8 +904,7 @@ function openPrintTab(path) {
       h("div", { class: "toolbar sub pr-who" }, h("b", {}, "받는 학생"), recipBox, recipIn, dl,
         h("button", { title: "왼쪽에서 고른 학생 넣기", onclick: () => S.student ? addRecip(S.student) : toast("왼쪽에서 학생을 고르세요.") }, "+ 고른 학생"),
         h("span", { class: "sep" }), h("b", {}, "꼬리말"), footIn, footPrev),
-      h("div", { class: "muted small pr-help" }, `쪽 그림 클릭: 고르기/풀기 · Shift+클릭: 앞에 고른 쪽부터 여기까지 · 두 번 클릭: 크게 보기(← → 로 넘기기) · Ctrl+휠·−/+: 미리보기 크기 · 만든 PDF 는 ${S.settings.print_dir} 에 ` +
-        (S.settings.print_keep_days > 0 ? `${S.settings.print_keep_days}일 둡니다` : "지우지 않고 둡니다") + " (설정에서 바꿈)"),
+      pickBar, help,
       result,
       h("div", { class: "scroll" }, grid));
     grid.addEventListener("wheel", (e) => {       // Ctrl+휠: 미리보기 크기 (가리키던 쪽이 화면에 남게)
@@ -720,10 +932,10 @@ function openPrintTab(path) {
       jump.max = total;
       fill(grid, Array.from({ length: total }, (_, i) => {
         const n = i + 1;
-        return h("figure", { "data-n": n, onclick: (e) => toggle(n, e), ondblclick: () => zoom(n), title: `${n}쪽` },
+        return h("figure", { "data-n": n, onclick: (e) => { if (mode !== "prob") toggle(n, e); else if (e.target.closest("figcaption")) togglePage(n); }, ondblclick: () => zoom(n), title: `${n}쪽` },
           h("img", { src: thumb(n, thumbSide), loading: "lazy" }), h("figcaption", {}, `${n}쪽`));
       }));
-      sync(false);
+      setMode(mode);
     })();
   });
 }

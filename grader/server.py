@@ -397,13 +397,17 @@ def _codes_summary(items: list[dict]) -> list[dict]:
         for c in it["codes"]:
             g = by.setdefault(c["file_id"], {"file_id": c["file_id"], "file": c["file"], "folder": c["folder"],
                                              "name": c["name"], "found": c["found"], "pages": [], "photos": [], "print_ids": [],
-                                             "students": [], "notes": []})
+                                             "students": [], "notes": [], "problems": []})
             if c.get("student") and c["student"] not in g["students"]:
                 g["students"].append(c["student"])
             if c.get("note") and c["note"] not in g["notes"]:
                 g["notes"].append(c["note"])
-            if c["page"] not in g["pages"]:
-                g["pages"].append(c["page"])
+            for x in c.get("problems") or []:                       # 문제만 골라 뽑은 출력
+                if x not in g["problems"]:
+                    g["problems"].append(x)
+            for n in [c["page"], *(x["page"] for x in c.get("problems") or [])]:
+                if n not in g["pages"]:
+                    g["pages"].append(n)
             if it["photo"] not in g["photos"]:
                 g["photos"].append(it["photo"])
             if c.get("print_id") and c["print_id"] not in g["print_ids"]:
@@ -466,9 +470,33 @@ def exam_page_thumb(q, b):
         raise ApiError(400, str(e))
 
 
+@route("GET", "/api/exams/problems")
+def exam_problems(q, b):
+    """쪽에서 찾은 문제 네모: {page, w, h, items:[{no, box, stem?}], manual, text}"""
+    from . import problems
+    p = _bank_file(q.get("path"))
+    try:
+        return problems.find(p, int(q.get("page", 1)), _registry())
+    except ValueError as e:
+        raise ApiError(400, str(e))
+
+
+@route("POST", "/api/exams/problems")
+def exam_problems_save(q, b):
+    """직접 고친 네모 저장. b: path, page, items([{no, box, stem?}] | null = 자동으로 되돌리기)"""
+    from . import problems
+    p = _bank_file(b.get("path"))
+    try:
+        problems.save_page(_registry(), p, int(b.get("page") or 0), b.get("items"))
+        return problems.find(p, int(b["page"]), _registry())
+    except ValueError as e:
+        raise ApiError(400, str(e))
+
+
 @route("POST", "/api/exams/extract")
 def exam_extract(q, b):
-    """b: path, pages('3-7,10'), light(bool), then('open'|'print'|'folder'|'')"""
+    """b: path, pages('3-7,10') 또는 items([{page, no, box, stem?}] 문제만 모으기) + cols(1|2)·space(none|normal|wide),
+    light(bool), then('open'|'print'|'folder'|'')"""
     from . import printout
     p = _bank_file(b.get("path"))
     try:
@@ -484,10 +512,13 @@ def exam_extract(q, b):
         names = [str(x).strip() for x in (b.get("students") or []) if str(x).strip()]
         mk = lambda st: {"student": st, "note": stamp.note_text(tpl, st, APP.s.academy_name, APP.s.teacher_name)}
         copies = [mk(st) for st in dict.fromkeys(names)] or [mk("")]
-        r = printout.extract(p, b.get("pages", ""), out_dir, bool(b.get("light")),
-                             int(b.get("dpi") or APP.s.print_dpi), _registry() if stamp_on else None,
-                             keep_days=APP.s.print_keep_days,
-                             legacy=out_dir.resolve() == (APP.s.root / "출력").resolve(), copies=copies)
+        args = (out_dir, bool(b.get("light")), int(b.get("dpi") or APP.s.print_dpi), _registry() if stamp_on else None)
+        kw = {"keep_days": APP.s.print_keep_days, "copies": copies,
+              "legacy": out_dir.resolve() == (APP.s.root / "출력").resolve()}
+        if b.get("items") is not None:
+            r = printout.extract_items(p, b["items"], *args, **kw, cols=b.get("cols") or 2, space=b.get("space") or "none")
+        else:
+            r = printout.extract(p, b.get("pages", ""), *args, **kw)
     except ValueError as e:
         raise ApiError(400, str(e))
     then = b.get("then") or ""

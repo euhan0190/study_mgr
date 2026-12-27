@@ -76,12 +76,23 @@ def t_read_guide(a):
     return text(f"[지침 {r['name']}]\n{r['text']}")
 
 
+def _probs(items) -> str:
+    """[{no,page}] → '13쪽 0028, 0031 / 14쪽 0035'"""
+    by: dict = {}
+    for x in items or []:
+        by.setdefault(x["page"], []).append(x.get("no") or "(번호 없음)")
+    return " / ".join(f"{p}쪽 {', '.join(v)}" for p, v in by.items())
+
+
+ONLY = "문제만 골라 출력한 시험지다. 아래 문제만 채점하고, 원본 쪽의 다른 문제는 시험에 없던 것이므로 넣지 않는다(무응답 아님)."
+
+
 def t_list_photos(a):
     r = api("GET", "/mcp/photos", {"student": a.get("student"), "folder": a.get("folder")})
     lines = [f"사진 폴더: {r['folder']}", f"사진 {len(r['photos'])}장 (view_photo 의 index 는 1부터):"]
     pc = r.get("photo_codes") or {}
     for i, n in enumerate(r["photos"], 1):
-        tag = ", ".join(f"QR {c['name'] or 'F:' + c['file_id']} {c['page']}쪽"
+        tag = ", ".join(f"QR {c['name'] or 'F:' + c['file_id']} {_probs(c.get('problems')) or str(c['page']) + '쪽'}"
                         + (f" · 받는 학생 {c['student']}" if c.get("student") else "") for c in pc.get(n, []))
         lines.append(f"  {i}. {n}" + (f"   ← {tag}" if tag else ""))
     codes = r.get("codes") or []
@@ -93,6 +104,9 @@ def t_list_photos(a):
                 lines.append(f"  - 파일: {c['name']}  폴더: {c['folder']}")
                 lines.append(f"    원본 쪽: {', '.join(map(str, c['pages']))}  (사진: {', '.join(c['photos'])})"
                              f"  → read_exam_text / view_exam_page(folder, file, page=원본 쪽)")
+                if c.get("problems"):
+                    lines.append(f"    ※ {ONLY}")
+                    lines.append(f"    출력한 문제: {_probs(c['problems'])}")
                 if c.get("students"):
                     lines.append(f"    출력할 때 정한 받는 학생: {', '.join(c['students'])}"
                                  + (f"  (꼬리말: {' / '.join(c['notes'])})" if c.get("notes") else ""))
@@ -111,12 +125,14 @@ def t_find_by_code(a):
     if "print" in r:
         pr = r["print"]
         return text(f"출력번호 P:{pr['code']} ({pr['at']} 출력)\n파일: {r['name']}  폴더: {r['folder']}\n원본 쪽: {pr['pages']}"
+                    + (f"\n{ONLY}\n출력한 문제: {_probs([x for s in pr['sheets'] for x in s])}" if pr.get("sheets") else "")
                     + (f"\n받는 학생: {pr['student']}" if pr.get("student") else "")
                     + (f"\n꼬리말: {pr['note']}" if pr.get("note") else ""))
     if not r.get("found"):
         return text(f"파일번호 F:{r['file_id']} 을(를) 문제은행에서 찾지 못했습니다.")
     return text(f"파일: {r['name']}  폴더: {r['folder']}\n원본 쪽: {r['page']}" +
                 (f"  (출력 {r['printed_at']})" if r.get("printed_at") else "") +
+                (f"\n{ONLY}\n출력한 문제: {_probs(r['problems'])}" if r.get("problems") else "") +
                 (f"\n받는 학생: {r['student']}" if r.get("student") else ""))
 
 

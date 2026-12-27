@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "학습관리"
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
@@ -91,22 +91,51 @@ class Settings:
         return d
 
 
+SETTINGS_BACKUP = DATA_DIR / "settings.bak.json"     # 마지막으로 잘 읽힌 설정
+
+
+def _read_settings(f: Path) -> dict | None:
+    try:
+        d = json.loads(f.read_text(encoding="utf-8-sig"))
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def load_settings() -> Settings:
+    """설정을 읽는다. 파일이 깨졌으면 기본값으로 덮어쓰지 않고 마지막으로 잘 읽힌 설정(settings.bak.json)을 쓴다."""
     s = Settings()
-    if SETTINGS_FILE.exists():
-        try:
-            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            for k, v in data.items():
-                if k in Settings.__dataclass_fields__:
-                    setattr(s, k, v)
-        except (OSError, json.JSONDecodeError):
-            pass
+    data = _read_settings(SETTINGS_FILE)
+    if data is not None:
+        backup_settings()
+    else:
+        if SETTINGS_FILE.exists():
+            try:
+                shutil.copy2(SETTINGS_FILE, DATA_DIR / "settings.broken.json")
+            except OSError:
+                pass
+        data = _read_settings(SETTINGS_BACKUP) or {}
+    for k, v in data.items():
+        if k in Settings.__dataclass_fields__:
+            setattr(s, k, v)
     return s
 
 
+def backup_settings() -> None:
+    if _read_settings(SETTINGS_FILE) is not None:
+        try:
+            shutil.copy2(SETTINGS_FILE, SETTINGS_BACKUP)
+        except OSError:
+            pass
+
+
 def save_settings(s: Settings) -> None:
+    """임시 파일에 다 쓴 뒤 바꾼다(쓰다가 꺼져도 깨지지 않게). 이 판이 모르는 항목(다른 판에서 만든 것)은 그대로 둔다."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps(asdict(s), ensure_ascii=False, indent=2), encoding="utf-8")
+    other = {k: v for k, v in (_read_settings(SETTINGS_FILE) or {}).items() if k not in Settings.__dataclass_fields__}
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**other, **asdict(s)}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_FILE)
 
 
 def ensure_folders(s: Settings) -> None:

@@ -387,3 +387,21 @@ body.resizing * { cursor: col-resize !important; }
 .sg-actions { margin-top: 8px; gap: 6px; flex-wrap: wrap; }
 .sg-login { border: 1px dashed var(--border); border-radius: 10px; padding: 18px 20px; text-align: center; }
 .sg-login .big { font-size: 15px; padding: 8px 22px; }
+/* 일부 출력: 문제 고르기 */
+.pr-mode { display: inline-flex; } .pr-mode button { border-radius: 0; } .pr-mode button:first-child { border-radius: 4px 0 0 4px; } .pr-mode button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.pr-mode button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+.pr-picks { flex-wrap: wrap !important; } .pr-picks .pr-recips { max-height: 84px; overflow: auto; }
+.pr-picks .chip { cursor: grab; }
+.pr-grid.probs figure { cursor: default; } .pr-grid.probs figcaption { cursor: pointer; }
+.pr-grid.probs figure.on::after { display: none; }
+svg.pb { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.pr-grid svg.pb { height: calc(var(--pr-w) * 1.33); }
+.pb-it { cursor: pointer; }
+.pb-it .box { fill: rgba(37,99,235,.04); stroke: #60a5fa; stroke-width: 1.2; }
+.pb-it .stem { fill: none; stroke: #a78bfa; stroke-width: 1; stroke-dasharray: 4 3; }
+.pb-it:hover .box { fill: rgba(37,99,235,.14); }
+.pb-it.on .box { fill: rgba(37,99,235,.2); stroke: #1d4ed8; stroke-width: 2.4; } .pb-it.on .stem { stroke: #7c3aed; stroke-width: 1.8; }
+svg.pb.edit { cursor: crosshair; touch-action: none; } svg.pb.edit .pb-it { cursor: move; }
+.pb-it.sel .box, .box.new { fill: rgba(234,88,12,.14); stroke: #ea580c; stroke-width: 2.2; }
+.pb-dot { fill: #fff; stroke: #ea580c; stroke-width: 2; cursor: nwse-resize; } .pb-dot[data-c="1"], .pb-dot[data-c="2"] { cursor: nesw-resize; }
+.pz-wrap { position: relative; display: flex; min-height: 0; } .pz-wrap .pz-img { max-width: min(calc(96vw - 120px), 1080px); }

@@ -1,6 +1,7 @@
 """출력물 꼬리말(QR + 코드)과 출력 기록 — 학생이 찍어 보낸 사진에서 어느 교재 몇 쪽인지 찾는다.
 
 QR 내용:  HG1|<파일번호>|<원본 쪽>|<출력번호>     예) HG1|3K9Q|37|7K3Q
+          문제만 골라 모은 출력은 뒤에 |<몇 번째 장> 이 붙는다 → 출력 기록의 sheets 에서 그 장의 문제들을 찾는다.
 글자:     HG F:3K9Q p37 · P:7K3Q · 2/5            (QR 을 못 읽으면 Claude 가 이 글자를 읽는다)
 
 - 파일번호: 문제은행 파일마다 하나. 파일 내용(크기+앞부분 해시)으로 기억하므로 이름을 바꾸거나 옮겨도 찾는다.
@@ -112,6 +113,14 @@ class Registry:
                 continue
         return None
 
+    def find_id(self, src: Path) -> str:
+        """이미 있는 파일번호만 찾는다(없으면 ''). 기록을 만들지 않는다."""
+        data = self._load_files()
+        if not data:
+            return ""
+        fp = self.fingerprint(src)
+        return next((fid for fid, e in data.items() if e.get("fp") == fp), "")
+
     # -- 출력 기록
     def new_print(self, fid: str, src: Path, pages: list[int], **extra) -> str:
         self.prints_dir.mkdir(parents=True, exist_ok=True)
@@ -138,8 +147,8 @@ class Registry:
 
 
 # ---------------------------------------------------------------- 꼬리말 그리기
-def payload(fid: str, page: int, pcode: str) -> str:
-    return f"{PREFIX}|{fid}|{page}|{pcode}"
+def payload(fid: str, page: int, pcode: str, sheet: int = 0) -> str:
+    return f"{PREFIX}|{fid}|{page}|{pcode}" + (f"|{sheet}" if sheet else "")
 
 
 def label(fid: str, page: int, pcode: str, i: int, n: int) -> str:
@@ -200,7 +209,8 @@ def note_text(template: str, student: str = "", academy: str = "", teacher: str 
     return re.sub(r"\s{2,}", " ", t).strip()
 
 
-def draw_footer(pg, fid: str, page: int, pcode: str, i: int, n: int, note: str = "") -> None:
+def draw_footer(pg, fid: str, page: int, pcode: str, i: int, n: int, note: str = "",
+                sheet: int = 0) -> None:
     """꼬리말 띠: 왼쪽 = 꼬리말 글(받는 학생 등), 오른쪽 = 코드 글자 + QR. fid 가 없으면 QR·코드 없이 글만."""
     import pymupdf
     r = pg.rect
@@ -208,7 +218,7 @@ def draw_footer(pg, fid: str, page: int, pcode: str, i: int, n: int, note: str =
     mid = qr.y0 + QR_PT / 2
     right = r.x1 - EDGE_R
     if fid:
-        draw_qr(pg, payload(fid, page, pcode), qr)
+        draw_qr(pg, payload(fid, page, pcode, sheet), qr)
         txt = label(fid, page, pcode, i, n)
         size = 7.5
         w = pymupdf.get_text_length(txt, fontname="helv", fontsize=size)
@@ -232,18 +242,19 @@ def draw_footer(pg, fid: str, page: int, pcode: str, i: int, n: int, note: str =
 
 
 # ---------------------------------------------------------------- 사진에서 읽기
-_RX = re.compile(rf"^{PREFIX}\|([{ALPHABET}]{{4}})\|(\d+)\|([{ALPHABET}]{{4}})$")
-_TXT = re.compile(rf"F\s*[:：]?\s*([{ALPHABET}]{{4}})\s*p\s*(\d+)(?:\s*.{{0,3}}P\s*[:：]?\s*([{ALPHABET}]{{4}}))?", re.I)
+_RX = re.compile(rf"^{PREFIX}\|([{ALPHABET}]{{4}})\|(\d+)\|([{ALPHABET}]{{4}})(?:\|(\d+))?$")
+_TXT = re.compile(rf"F\s*[:：]?\s*([{ALPHABET}]{{4}})\s*p\s*(\d+)(?:\s*.{{0,3}}P\s*[:：]?\s*([{ALPHABET}]{{4}})(?:\s*.{{0,3}}?\b(\d+)\s*/\s*\d+)?)?", re.I)
 _cache: dict[tuple[str, float], list[dict]] = {}
 
 
 def parse(text: str) -> dict | None:
     m = _RX.match((text or "").strip())
     if m:
-        return {"file_id": m[1], "page": int(m[2]), "print_id": m[3]}
+        return {"file_id": m[1], "page": int(m[2]), "print_id": m[3], **({"sheet": int(m[4])} if m[4] else {})}
     m = _TXT.search(text or "")     # 사람이 옮겨 적은 글자 'F:3K9Q p37 P:7K3Q'
     if m:
-        return {"file_id": m[1].upper(), "page": int(m[2]), "print_id": (m[3] or "").upper()}
+        return {"file_id": m[1].upper(), "page": int(m[2]), "print_id": (m[3] or "").upper(),
+                **({"sheet": int(m[4])} if m[4] else {})}
     return None
 
 
@@ -301,5 +312,13 @@ def describe(reg: Registry, codes: list[dict]) -> list[dict]:
         out.append({**c, "file": str(f) if f else "", "folder": str(f.parent) if f else "",
                     "name": f.name if f else "", "printed_at": (pr or {}).get("at", ""),
                     "student": (pr or {}).get("student", ""), "note": (pr or {}).get("note", ""),
-                    "found": bool(f)})
+                    "found": bool(f), "problems": sheet_problems(pr, c.get("sheet"))})
     return out
+
+
+def sheet_problems(pr: dict | None, sheet: int | None = None) -> list[dict]:
+    """문제만 골라 뽑은 출력이면 그 장(모르면 모든 장)에 실린 문제 [{no, page, box}]. 쪽 출력이면 []."""
+    sheets = (pr or {}).get("sheets") or []
+    if sheet and 1 <= sheet <= len(sheets):
+        return sheets[sheet - 1]
+    return [x for s in sheets for x in s]
