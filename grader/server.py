@@ -495,7 +495,7 @@ def exam_problems_save(q, b):
 
 @route("POST", "/api/exams/extract")
 def exam_extract(q, b):
-    """b: path, pages('3-7,10') 또는 items([{page, no, box, stem?}] 문제만 모으기) + cols(1|2)·space(none|normal|wide),
+    """b: path, pages('3-7,10') 또는 items([{page, no, box, stem?}] 문제만 모으기) + cols(1|2)·space(풀이 여백 mm)·header({title, sub, unit, guide} 머리글),
     light(bool), then('open'|'print'|'folder'|'')"""
     from . import printout
     p = _bank_file(b.get("path"))
@@ -516,7 +516,8 @@ def exam_extract(q, b):
         kw = {"keep_days": APP.s.print_keep_days, "copies": copies,
               "legacy": out_dir.resolve() == (APP.s.root / "출력").resolve()}
         if b.get("items") is not None:
-            r = printout.extract_items(p, b["items"], *args, **kw, cols=b.get("cols") or 2, space=b.get("space") or "none")
+            r = printout.extract_items(p, b["items"], *args, **kw, cols=b.get("cols") or 2, space=printout.SPACE_MM if b.get("space") is None else b["space"],
+                                       header={**b["header"], "academy": APP.s.academy_name} if isinstance(b.get("header"), dict) else None)
         else:
             r = printout.extract(p, b.get("pages", ""), *args, **kw)
     except ValueError as e:

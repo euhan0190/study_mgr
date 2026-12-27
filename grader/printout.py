@@ -148,6 +148,19 @@ def _file_name(src: Path, what: str, light: bool, prints: list[dict]) -> str:
     return re.sub(r'[\\/:*?"<>|]', "_", f"{src.stem}_{what}{'_가볍게' if light else ''}{'_' + tag if tag else ''}.pdf")
 
 
+def _writable(out: Path) -> Path:
+    """같은 이름의 PDF 를 다른 프로그램이 열어 두었으면 '이름 (2).pdf' 처럼 비어 있는 이름을 쓴다."""
+    for i in range(1, 100):
+        p = out if i == 1 else out.with_name(f"{out.stem} ({i}){out.suffix}")
+        try:
+            if p.exists():
+                p.unlink()
+            return p
+        except OSError:
+            continue
+    return out
+
+
 def _copies(copies) -> list[dict]:
     return [c for c in (copies or []) if c.get("student") or c.get("note")] or [{"student": "", "note": ""}]
 
@@ -183,7 +196,7 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
             pc = reg.new_print(fid, src, pages, light=light, dpi=dpi if light else 0,
                                student=c.get("student", ""), note=c.get("note", "")) if reg else ""
             prints.append({"student": c.get("student", ""), "note": c.get("note", ""), "print_id": pc})
-        out = out_dir / _file_name(src, f"{_spec_text(pages)}쪽", light, prints)
+        out = _writable(out_dir / _file_name(src, f"{_spec_text(pages)}쪽", light, prints))
         new = pymupdf.open()
         jpeg: dict[int, bytes] = {}                 # 가볍게: 학생 여러 명이어도 쪽 그림은 한 번만 그린다
         try:
@@ -220,21 +233,93 @@ def extract(src: Path, spec: str, out_dir: Path, light: bool = False, dpi: int =
 # ---------------------------------------------------------------- 문제만 골라 모으기
 A4_W, A4_H = 595.28, 841.89
 SIDE, TOP, COL_GAP = 34, 34, 22           # 종이 옆·위 여백, 단 사이 (pt)
-SPACES = {"none": 12, "normal": 90, "wide": 200}      # 문제 아래 풀이 공간 (pt)
+MIN_GAP = 12                              # 풀이 여백이 0 이어도 문제 사이는 이만큼 띄운다 (pt)
+SPACE_MM = 50                             # 문제 아래 풀이 여백 기본값 (mm)
 
 
-def _layout(blocks: list[dict], cols: int, gap: float, bottom: float) -> list[list[dict]]:
+HEAD_H, HEAD_GUIDE_H, RUN_H = 82, 20, 32  # 머리글 높이: 첫 장 / 안내문 줄 / 둘째 장부터 (pt)
+_INK, _SUB, _LINE = (.1, .1, .1), (.27, .27, .27), (.47, .47, .47)
+
+
+def clean_header(h) -> dict | None:
+    """머리글 {academy, title, sub, unit, guide} — 모두 비었으면 넣지 않는다(None)."""
+    if not isinstance(h, dict):
+        return None
+    out = {k: re.sub(r"\s+", " ", str(h.get(k) or "")).strip()[:120] for k in ("academy", "title", "sub", "unit", "guide")}
+    return out if any(out.values()) else None
+
+
+class _Pen:
+    """한글 글 쓰기: 자리에 넘치면 글자를 줄이고, 그래도 넘치면 줄임표."""
+
+    def __init__(self, pg):
+        import pymupdf
+        self.pg, self.f = pg, {}
+        for name, file in (("hdr", r"C:\Windows\Fonts\malgun.ttf"), ("hdb", r"C:\Windows\Fonts\malgunbd.ttf")):
+            ok = Path(file).exists()
+            self.f[name] = (name if ok else "korea", file if ok else None,
+                            pymupdf.Font(fontfile=file) if ok else pymupdf.Font("korea"))
+
+    def text(self, x, y, t, size, bold=False, width=1e9, align="l", color=_INK) -> float:
+        """(x, y) = 글 밑줄 자리. align r/c 는 x 가 오른쪽 끝/가운데. 쓴 너비를 돌려준다."""
+        name, file, font = self.f["hdb" if bold else "hdr"]
+        low = size * .65
+        while size > low and font.text_length(t, fontsize=size) > width:
+            size -= .5
+        if font.text_length(t, fontsize=size) > width:
+            while t and font.text_length(t + "…", fontsize=size) > width:
+                t = t[:-1]
+            t += "…"
+        w = font.text_length(t, fontsize=size)
+        x -= w if align == "r" else w / 2 if align == "c" else 0
+        if t:
+            self.pg.insert_text((x, y), t, fontname=name, fontfile=file, fontsize=size, color=color)
+        return w
+
+
+def _draw_header(pg, h: dict, student: str, count: int, first: bool) -> None:
+    pen, x0, x1, y = _Pen(pg), SIDE, A4_W - SIDE, TOP
+    if not first:
+        pen.text(x0, y + 9, h["academy"], 9.5, width=230)
+        pen.text(x1, y + 9, " · ".join(v for v in (h["title"], h["unit"].split("·")[-1].strip()) if v), 9.5, width=280, align="r")
+        pg.draw_line((x0, y + 18), (x1, y + 18), color=_INK, width=.7)
+        return
+    tw, lw, rh = 165, 51, 20                                  # 오른쪽 표: 이름 · 날짜 · 맞은 개수
+    tx, room = x1 - tw, x1 - tw - 14 - x0
+    pen.text(x0, y + 10, h["academy"], 11, True, room)
+    w = pen.text(x0, y + 37, h["title"], 21, True, room if not h["sub"] else room * .72)
+    if h["sub"]:
+        gap = 7 if h["title"] else 0
+        pen.text(x0 + w + gap, y + 37, h["sub"], 14, width=room - w - gap)
+    pen.text(x0, y + 55, h["unit"], 9.5, width=room, color=_SUB)
+    for i, name in enumerate(("이름", "날짜", "맞은 개수")):
+        ry = y + i * rh
+        pg.draw_rect((tx, ry, tx + lw, ry + rh), color=_LINE, fill=(.95, .95, .95), width=.7)
+        pg.draw_rect((tx + lw, ry, x1, ry + rh), color=_LINE, width=.7)
+        pen.text(tx + lw / 2, ry + 13.5, name, 9.5, align="c")
+    mid = tx + lw + (tw - lw) / 2
+    pen.text(mid, y + 13.5, student, 10.5, True, tw - lw - 10, "c")
+    pen.text(mid - 14, y + rh + 13.5, "월", 9.5, align="c")
+    pen.text(mid + 22, y + rh + 13.5, "일", 9.5, align="c")
+    pen.text(x1 - 8, y + 2 * rh + 13.5, f"/ {count}", 9.5, align="r")
+    pg.draw_line((x0, y + 68), (x1, y + 68), color=_INK, width=1.6)
+    pen.text(x0, y + 86, h["guide"], 10, width=x1 - x0)
+
+
+def _layout(blocks: list[dict], cols: int, gap: float, bottom: float, tops: tuple = (TOP, TOP)) -> list[list[dict]]:
     """문제들을 A4 에 차례로 놓는다 → 장마다 [{block, parts:[(조각, x, y, 배율)]}].
-    block = {"item", "parts": [{"page", "clip", "stem"}]}. 문제 하나는 단·쪽에서 나누지 않고, 넘칠 때만 줄인다."""
+    block = {"item", "parts": [{"page", "clip", "stem"}]}. 문제 하나는 단·쪽에서 나누지 않고, 넘칠 때만 줄인다.
+    단의 맨 아래 문제도 풀이 여백(gap)이 남아야 놓는다. 문제+여백이 한 단보다 길면 단 하나를 혼자 쓴다.
+    tops = (첫 장, 둘째 장부터) 문제가 시작하는 높이 — 머리글 아래."""
     colw = (A4_W - 2 * SIDE - (cols - 1) * COL_GAP) / cols
-    full = bottom - TOP
     sheets: list[list[dict]] = [[]]
-    col, y, seen = 0, TOP, None                       # seen: 이 장에서 바로 앞에 찍은 공통 지문
+    top = y = tops[0]
+    col, seen = 0, None                       # seen: 이 장에서 바로 앞에 찍은 공통 지문
     for b in blocks:
         stem_key = next((p["key"] for p in b["parts"] if p["stem"]), None)
 
         def fit(parts):
-            sizes = []
+            sizes, full = [], bottom - top
             for p in parts:
                 s = min(1.0, colw / p["clip"].width)
                 sizes.append((p, s, p["clip"].height * s))
@@ -247,10 +332,11 @@ def _layout(blocks: list[dict], cols: int, gap: float, bottom: float) -> list[li
 
         short = [p for p in b["parts"] if not (p["stem"] and stem_key == seen)]
         sizes, tall = fit(short)
-        if y > TOP and y + tall > bottom + .5:        # 다음 단·다음 장
-            col, y = col + 1, TOP
+        if y > top and y + tall + (gap if gap > MIN_GAP else 0) > bottom + .5:        # 다음 단·다음 장
+            col, y = col + 1, top
             if col >= cols:
                 sheets.append([])
+                top = y = tops[1]
                 col, seen = 0, None
                 sizes, tall = fit(b["parts"])         # 새 장에는 공통 지문을 다시 넣는다
         x, placed = SIDE + col * (colw + COL_GAP), []
@@ -265,8 +351,9 @@ def _layout(blocks: list[dict], cols: int, gap: float, bottom: float) -> list[li
 
 def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = False, dpi: int = 150, reg=None,
                   keep_days: int = KEEP_DAYS, legacy: bool = False, copies: list[dict] | None = None,
-                  cols: int = 2, space: str = "none") -> dict:
-    """고른 문제만 A4 에 모아 PDF 하나로 만든다. items = [{page, no, box, stem?}] (적은 순서대로).
+                  cols: int = 2, space: float = SPACE_MM, header: dict | None = None) -> dict:
+    """고른 문제만 A4 에 모아 PDF 하나로 만든다. items = [{page, no, box, stem?}] (적은 순서대로). space = 문제 아래 풀이 여백(mm).
+    header = {academy, title, sub, unit, guide}: 첫 장 위에 제목과 이름·날짜·맞은 개수 칸, 다음 장부터는 한 줄.
     출력 기록의 sheets 에 장마다 실린 문제를 남겨, 채점할 때 QR 로 어느 문제가 있는 장인지 찾는다."""
     import pymupdf
     from . import problems, stamp
@@ -275,7 +362,13 @@ def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = Fal
     if len(items) > 500:
         raise ValueError("한 번에 500문제까지 출력할 수 있습니다.")
     dpi = max(72, min(int(dpi or 150), 600))
-    cols, gap = (1 if int(cols or 2) == 1 else 2), SPACES.get(space, SPACES["none"])
+    cols = 1 if int(cols or 2) == 1 else 2
+    try:
+        gap = max(MIN_GAP, min(max(float(space), 0), 250) * 72 / 25.4)
+    except (TypeError, ValueError):
+        raise ValueError("풀이 여백은 0~250mm 숫자로 적으세요.")
+    header = clean_header(header)
+    tops = (TOP + HEAD_H + (HEAD_GUIDE_H if header["guide"] else 0), TOP + RUN_H) if header else (TOP, TOP)
     copies = _copies(copies)
     try:
         nums = [int(it.get("page")) for it in items]
@@ -301,7 +394,7 @@ def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = Fal
                     parts.append({"page": it["page"], "stem": name == "stem", "key": (it["page"], *b),
                                   "clip": pymupdf.Rect(b[0] * r.width, b[1] * r.height, b[2] * r.width, b[3] * r.height)})
             blocks.append({"item": it, "parts": parts})
-        sheets = _layout(blocks, cols, gap, A4_H - (stamp.BAND_PT + 6 if footer else TOP))
+        sheets = _layout(blocks, cols, gap, A4_H - (stamp.BAND_PT + 6 if footer else TOP), tops)
         pages = sorted({it["page"] for it in items})
         log = [[{"no": b["item"]["no"], "page": b["item"]["page"], "box": b["item"]["box"]} for b in s] for s in sheets]
         prints = []
@@ -311,7 +404,7 @@ def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = Fal
             prints.append({"student": c.get("student", ""), "note": c.get("note", ""), "print_id": pc})
         first = items[0]["no"] or f"{items[0]['page']}쪽"
         what = f"문제 {first}" + (f" 외 {len(items) - 1}" if len(items) > 1 else "")
-        out = out_dir / _file_name(src, what, light, prints)
+        out = _writable(out_dir / _file_name(src, what, light, prints))
         new = pymupdf.open()
         jpeg: dict[tuple, bytes] = {}
         try:
@@ -328,12 +421,14 @@ def extract_items(src: Path, items: list[dict], out_dir: Path, light: bool = Fal
                                 np.insert_image(rect, stream=jpeg[p["key"]])
                             else:
                                 np.show_pdf_page(rect, d, p["page"] - 1, clip=clip)
+                    if header:
+                        _draw_header(np, header, pr["student"], len(items), i == 1)
                     if cols == 2:
-                        np.draw_line((A4_W / 2, TOP), (A4_W / 2, A4_H - (stamp.BAND_PT + 6 if footer else TOP)),
+                        np.draw_line((A4_W / 2, tops[0 if i == 1 else 1]), (A4_W / 2, A4_H - (stamp.BAND_PT + 6 if footer else TOP)),
                                      color=(.85, .85, .85), width=.4)
                     if footer:
                         stamp.draw_footer(np, fid, s[0]["item"]["page"], pr["print_id"], i, len(sheets), pr["note"], sheet=i)
-            if footer:
+            if footer or header:
                 new.subset_fonts()
             new.save(str(out), garbage=4, deflate=True)
         finally:

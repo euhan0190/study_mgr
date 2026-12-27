@@ -587,7 +587,35 @@ function openPrintTab(path) {
       return el;
     };
     const colSel = optSel("grader.print.cols", [["2", "2단"], ["1", "1단"]], "한 장에 놓는 단 수");
-    const spaceSel = optSel("grader.print.space", [["none", "풀이 공간 없음"], ["normal", "풀이 공간 보통"], ["wide", "풀이 공간 넓게"]], "문제 아래에 비워 둘 자리");
+    // 문제 아래 풀이 여백(mm): 슬라이더와 숫자 칸이 함께 움직인다
+    const GAP_KEY = "grader.print.gap", GAP_MAX = 250;
+    const gapIn = h("input", { type: "range", min: 0, max: 150, step: 5, style: "width:130px", title: "문제마다 아래에 비워 둘 풀이 자리" });
+    const gapNum = h("input", { type: "number", min: 0, max: GAP_MAX, step: 5, style: "width:64px", title: `풀이 여백 0~${GAP_MAX}mm` });
+    const gapVal = () => Math.min(GAP_MAX, Math.max(0, Math.round(+gapNum.value || 0)));
+    function setGap(v) { gapNum.value = v; gapIn.value = v; localStorage.setItem(GAP_KEY, String(v)); }
+    setGap(+(localStorage.getItem(GAP_KEY) ?? 50));
+    gapIn.addEventListener("input", () => setGap(+gapIn.value));
+    gapNum.addEventListener("input", () => { gapIn.value = gapVal(); localStorage.setItem(GAP_KEY, String(gapVal())); });
+    gapNum.addEventListener("change", () => setGap(gapVal()));
+    const gapBox = h("label", { class: "pr-gap" }, "풀이 여백", gapIn, gapNum, "mm");
+    // 머리글: 첫 장 위의 제목·이름 칸 (학원 이름은 설정, 이름은 받는 학생)
+    const HEAD_KEY = "grader.print.head";
+    let head0 = {}; try { head0 = JSON.parse(localStorage.getItem(HEAD_KEY)) || {}; } catch { /* 처음 */ }
+    const headChk = h("input", { type: "checkbox", checked: head0.on !== false });
+    const headIn = Object.fromEntries([["title", "제목", 130, "확인 테스트"], ["sub", "부제 예) 유형 익히기", 150, ""],
+      ["unit", "학년·단원 예) 중2-2 · Ⅰ. 삼각형의 성질", 250, ""], ["guide", "안내문 예) 풀이 과정을 쓰시오.", 230, ""]]
+      .map(([k, ph, w, def]) => [k, h("input", { placeholder: ph, title: ph, value: head0[k] ?? def, maxlength: 120, style: `width:${w}px` })]));
+    const headVals = () => Object.fromEntries(Object.entries(headIn).map(([k, el]) => [k, el.value.trim()]));
+    const headBar = h("div", { class: "toolbar sub pr-head" },
+      h("label", { title: "첫 장 위에 학원 이름·제목·단원과 이름/날짜/맞은 개수 칸을, 다음 장부터는 학원 이름과 제목 한 줄을 넣습니다" }, headChk, " ", h("b", {}, "머리글")),
+      Object.values(headIn),
+      S.settings.academy_name ? null : h("span", { class: "muted small" }, "설정의 '학원·반 이름' 을 적으면 학원 이름도 들어갑니다"));
+    function saveHead() {
+      Object.values(headIn).forEach((el) => { el.disabled = !headChk.checked; });
+      localStorage.setItem(HEAD_KEY, JSON.stringify({ on: headChk.checked, ...headVals() }));
+    }
+    headBar.addEventListener("input", saveHead);
+    saveHead();
     function loadProbs(n) {
       if (probs.has(n)) return Promise.resolve(probs.get(n));
       if (!waiting.has(n)) waiting.set(n, api("GET", "/exams/problems?" + qs({ path, page: n }))
@@ -650,7 +678,7 @@ function openPrintTab(path) {
     const watchPages = () => grid.querySelectorAll("figure").forEach((f) => { seen.unobserve(f); seen.observe(f); });
     let dragKey = "";
     function renderPicks() {
-      pickBar.style.display = mode === "prob" ? "" : "none";
+      pickBar.style.display = headBar.style.display = mode === "prob" ? "" : "none";
       if (mode !== "prob") return;
       info.textContent = `전체 ${total}쪽 · 고른 문제 ${picked.length}개`;
       fill(pickBar, h("b", {}, "고른 문제"),
@@ -670,7 +698,7 @@ function openPrintTab(path) {
           return c;
         }) : h("span", { class: "muted small" }, "(쪽 그림에서 문제 네모를 누르세요)")),
         handOrder && picked.length ? h("button", { title: "교재에 나온 순서로 되돌리기", onclick: () => { handOrder = false; sortPicks(); renderPicks(); } }, "원본 순서") : null,
-        h("span", { class: "sep" }), colSel, spaceSel);
+        h("span", { class: "sep" }), colSel, gapBox);
     }
     function setMode(m) {
       mode = m; localStorage.setItem("grader.print.mode", m);
@@ -871,7 +899,7 @@ function openPrintTab(path) {
       busy = true; result.replaceChildren(h("span", { class: "muted" }, prob ? `${picked.length}문제 모으는 중…` : `${chosen.length}쪽 뽑는 중…`));
       try {
         if (recipIn.value.trim()) addRecip(recipIn.value);
-        const r = await api("POST", "/exams/extract", { path, ...(prob ? { items: picked.map(({ page, no, box, stem }) => ({ page, no, box, stem })), cols: +colSel.value, space: spaceSel.value } : { pages: spec.value }), light: light.checked, stamp: stampChk.checked,
+        const r = await api("POST", "/exams/extract", { path, ...(prob ? { items: picked.map(({ page, no, box, stem }) => ({ page, no, box, stem })), cols: +colSel.value, space: gapVal(), header: headChk.checked ? headVals() : null } : { pages: spec.value }), light: light.checked, stamp: stampChk.checked,
           students: recips, footer: footIn.value, then });
         S.settings.print_footer = footIn.value;
         localStorage.setItem("grader.print.light", light.checked ? "1" : "0");
@@ -904,7 +932,7 @@ function openPrintTab(path) {
       h("div", { class: "toolbar sub pr-who" }, h("b", {}, "받는 학생"), recipBox, recipIn, dl,
         h("button", { title: "왼쪽에서 고른 학생 넣기", onclick: () => S.student ? addRecip(S.student) : toast("왼쪽에서 학생을 고르세요.") }, "+ 고른 학생"),
         h("span", { class: "sep" }), h("b", {}, "꼬리말"), footIn, footPrev),
-      pickBar, help,
+      headBar, pickBar, help,
       result,
       h("div", { class: "scroll" }, grid));
     grid.addEventListener("wheel", (e) => {       // Ctrl+휠: 미리보기 크기 (가리키던 쪽이 화면에 남게)
